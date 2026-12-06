@@ -566,6 +566,19 @@ body._nosplabel .mtspark-lastval{display:none}
 .acardtitle{font-size:13.5px;font-weight:600;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
 .acardsub{font-size:11.5px;color:var(--dim);white-space:nowrap;overflow:hidden;text-overflow:ellipsis;margin-top:2px}
 .acardops{display:flex;align-items:center;gap:6px;margin-top:6px}
+/* 歌曲卡片（封面方卡 + 右侧信息，用于歌曲模式） */
+.scard{display:flex;gap:10px;background:var(--panel);border:1px solid var(--line);border-radius:10px;padding:10px;align-items:flex-start}
+.scard:hover{border-color:rgba(196,56,31,.45);box-shadow:0 2px 8px rgba(196,56,31,.08)}
+.scov{flex:0 0 auto;width:64px;height:64px;border-radius:6px;overflow:hidden;background:var(--line)}
+.scov img{width:100%;height:100%;object-fit:cover}
+.scovph{display:flex;align-items:center;justify-content:center;font-size:22px;color:var(--dim);background:linear-gradient(135deg,#efece5,#e3ded2)}
+.scardbody{flex:1;min-width:0}
+.scardtitle{font-size:13px;font-weight:600;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.scardtitle .sc{margin-left:6px}
+.scardsub{font-size:11.5px;color:var(--dim);white-space:nowrap;overflow:hidden;text-overflow:ellipsis;margin-top:2px}
+.scardmeta{font-size:11px;color:var(--dim);margin-top:3px}
+.scard-empty{padding:14px;color:var(--dim);text-align:center;background:var(--panel);border-radius:10px}
+.scardops{display:flex;align-items:center;gap:6px;margin-top:6px}
 /* 通用搜索筛选行（分数/来源/排序） */
 #sfilter{gap:8px}
 #sscore,#ssort{font-size:12px;padding:5px 8px;border:1px solid var(--line);border-radius:7px;background:var(--panel);color:var(--fg)}
@@ -2165,34 +2178,64 @@ function _toggleArtistCards(on){
   /* 卡片容器在表格内，隐表格时卡片也随隐，需卡片独立控制：歌手模式时把卡片提到 tablewrap 下显 */
   if(on){ const c=$('#scards'); if(c) c.hidden=false; }
 }
-/* 统一表格渲染（带分组标签与按类型下载）；fmtDur 复用统计页已定义的 */
+/* 统一渲染：全部模式=表格（带分组标签）；歌曲模式=卡片。fmtDur 复用统计页已定义的 */
 const TYPE_TAG = {song:'曲', artist:'歌手', mv:'MV'};
 function renderRows(rows, grouped){
   _toggleArtistCards(false);
+  const tw=$('#p-s .tablewrap');
+  const tbl=tw?tw.querySelector('table'):null;
+  const cards=$('#scards');
+  const emptyMsg = emptyRows('没有匹配结果','换个关键词，或勾「含B站」扩到三源 / 点下方示例词试搜').replace(/<button[^>]*>.*?<\/button>/g,'');
   if(!rows || !rows.length){
-    $('#tb').innerHTML = `<tr><td colspan="7">${emptyRows('没有匹配结果','换个关键词，或勾「含B站」扩到三源 / 点下方示例词试搜')}</td></tr>`;
+    if(grouped){ if(tbl){ tbl.style.display=''; if(cards) cards.hidden=true; } $('#tb').innerHTML = `<tr><td colspan="7">${emptyMsg}</td></tr>`; }
+    else { if(tbl) tbl.style.display='none'; if(cards){ cards.hidden=false; cards.innerHTML = `<div class="scard-empty">${emptyMsg}</div>`; } }
     return;
   }
-  $('#tb').innerHTML = rows.map((t,i)=>{
-    const tag = grouped ? `<span class="gtag g-${t.type}">${TYPE_TAG[t.type]||''}</span>` : '';
-    const isMV = t.type==='mv';
-    const score = (t.score===null||t.score===undefined) ? '—'
-      : `<span class="sc ${scCls(t.score)}">${Number(t.score).toFixed(2)}</span>`;
-    const btn = isMV
-      ? `<button class="ghost sm" onclick="dlMV(${i})" title="下载MV" aria-label="下载MV">⬇</button>`
-      : `<button class="ghost sm" onclick="dlOne(${i})" title="下载" aria-label="下载">⬇</button>`;
-    const pv = isMV ? `<button class="ghost sm" onclick="previewBig(${i})" title="看大图" aria-label="看大图">⛶</button>`
-      : `<button class="ghost sm" onclick="previewOne(${i})" title="在线试听" aria-label="在线试听">▶</button>`;
-    const fv = `<button class="ghost sm" onclick="favAdd(${i})" title="加入收藏" aria-label="加入收藏">★</button>`;
-    return `<tr id="r${i}">
-      <td><input type="checkbox" class="rsel" data-i="${i}"></td>
-      <td>${i+1}</td><td>${score}</td>
-      <td class="n">${fmtDur(t.duration)}</td>
-      <td><span class="src ${srcCls(t.source)}">${t.source}</span></td>
-      <td>${tag}${esc(t.title)}<div class="n">${esc(t.artists||'-')}${t.bvid?' · '+esc(t.bvid):''}</div></td>
-      <td class="rowops">${pv}${fv}${btn}</td></tr>`;
-  }).join('');
-  $$('#tb .rsel').forEach(c=>c.onchange=()=>markPick(c));
+  if(grouped){
+    if(tbl){ tbl.style.display=''; if(cards) cards.hidden=true; }
+    $('#tb').innerHTML = rows.map((t,i)=>{
+      const tag = `<span class="gtag g-${t.type}">${TYPE_TAG[t.type]||''}</span>`;
+      const isMV = t.type==='mv';
+      const score = (t.score===null||t.score===undefined) ? '—'
+        : `<span class="sc ${scCls(t.score)}">${Number(t.score).toFixed(2)}</span>`;
+      const btn = isMV
+        ? `<button class="ghost sm" onclick="dlMV(${i})" title="下载MV" aria-label="下载MV">⬇</button>`
+        : `<button class="ghost sm" onclick="dlOne(${i})" title="下载" aria-label="下载">⬇</button>`;
+      const pv = isMV ? `<button class="ghost sm" onclick="previewBig(${i})" title="看大图" aria-label="看大图">⛶</button>`
+        : `<button class="ghost sm" onclick="previewOne(${i})" title="在线试听" aria-label="在线试听">▶</button>`;
+      const fv = `<button class="ghost sm" onclick="favAdd(${i})" title="加入收藏" aria-label="加入收藏">★</button>`;
+      return `<tr id="r${i}">
+        <td><input type="checkbox" class="rsel" data-i="${i}"></td>
+        <td>${i+1}</td><td>${score}</td>
+        <td class="n">${fmtDur(t.duration)}</td>
+        <td><span class="src ${srcCls(t.source)}">${t.source}</span></td>
+        <td>${tag}${esc(t.title)}<div class="n">${esc(t.artists||'-')}${t.bvid?' · '+esc(t.bvid):''}</div></td>
+        <td class="rowops">${pv}${fv}${btn}</td></tr>`;
+    }).join('');
+    $$('#tb .rsel').forEach(c=>c.onchange=()=>markPick(c));
+  } else {
+    /* 歌曲卡片 */
+    if(tbl) tbl.style.display='none';
+    if(cards){ cards.hidden=false; cards.innerHTML = rows.map((t,i)=>{
+      const score = (t.score===null||t.score===undefined) ? ''
+        : `<span class="sc ${scCls(t.score)}">${Number(t.score).toFixed(2)}</span>`;
+      const cover = t.cover_url ? `<img src="${esc(t.cover_url)}" loading="lazy" alt="">` : `<div class="scovph">♪</div>`;
+      const album = t.album ? ` · ${esc(t.album)}` : '';
+      return `<div class="scard">
+        <div class="scov">${cover}</div>
+        <div class="scardbody">
+          <div class="scardtitle">${esc(t.title)}${score}</div>
+          <div class="scardsub">${esc(t.artists||'-')}${album}</div>
+          <div class="scardmeta">${fmtDur(t.duration)} · <span class="src ${srcCls(t.source)}">${t.source}</span></div>
+          <div class="scardops">
+            <button class="ghost sm" onclick="previewOne(${i})" title="在线试听" aria-label="在线试听">▶</button>
+            <button class="ghost sm" onclick="dlOne(${i})" title="下载" aria-label="下载">⬇</button>
+            <button class="ghost sm" onclick="favAdd(${i})" title="加入收藏" aria-label="加入收藏">★</button>
+          </div>
+        </div>
+      </div>`;
+    }).join(''); }
+  }
 }
 function markPick(c){
   const tr = document.getElementById('r'+c.dataset.i);
@@ -2219,12 +2262,15 @@ function _svisible(){
 function applySFilter(){
   const vis=_svisible();
   last=vis;
-  /* 卡片模式（歌手/专辑/歌单）不重渲表格，只显数量 */
-  if($('#scards') && !$('#scards').hidden && document.querySelector('#p-s .tablewrap table').style.display==='none'){
+  /* 歌手/专辑/歌单卡片模式各自有渲染器，不重渲表格，只显数量；
+     歌曲模式走 renderRows 卡片，不提前返回。 */
+  if(searchMode!=='all' && searchMode!=='song'
+     && $('#scards') && !$('#scards').hidden
+     && document.querySelector('#p-s .tablewrap table').style.display==='none'){
     $('#scount').textContent = vis.length+' / '+_sfull.length+' 条';
     return;
   }
-  renderRows(vis, last.every(t=>t.type));
+  renderRows(vis, searchMode==='all');
   $('#scount').textContent = vis.length+' / '+_sfull.length+' 条'+(_sfilter.score>0?' · ≥'+_sfilter.score:'');
 }
 $$('#ssrc .schip').forEach(b=>b.onclick=()=>{
@@ -2624,6 +2670,10 @@ function applySM(){
     : '歌名+MV，如：海阔天空 Beyond MV';
   $('#smodetip').textContent = SM_TIP[searchMode] || '';
   localStorage.setItem('m3_sm', searchMode);
+  /* 模式切换时同步表格/卡片容器可见性（避免歌曲卡片隐藏后表格仍被隐） */
+  const tbl=$('#p-s .tablewrap table'); const cards=$('#scards');
+  if(searchMode==='all'){ if(tbl) tbl.style.display=''; if(cards) cards.hidden=true; }
+  else { if(tbl) tbl.style.display='none'; if(cards) cards.hidden=false; }
 }
 $('#smode').querySelectorAll('span').forEach(x=>x.onclick=()=>{ searchMode=x.dataset.sm; applySM(); });
 applySM();
