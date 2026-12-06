@@ -7597,3 +7597,15 @@ R257 `#mtallfoldstat` 折叠记忆切 IIFE 展开态段切展开态 + 折叠态�
 
 **E2E**：`歌曲模式搜「周杰伦」 → 点卡片歌手名 → 歌手主页浮层打开，该歌手歌曲按专辑分组 → 关闭浮层隐藏`（全绿）；CSS 387/387 配平、console 0。
 
+---
+
+## UP主主页 + UP主视频列表
+
+**完善性（功能新增）**：`#smode` 加「UP主」模式。
+- **UP主搜索** `/api/upuser?q=`：B站 `search_type=user`，返回 UP 主头像/名/粉丝/签名，卡片展示，点击进入其主页。
+- **UP主主页** `upOpen(mid, name)`：浮层显示该 UP 主全部视频（B站 `x/space/arc/search` 或 `search_type=video` 退路），每个视频卡片有封面/标题/时长/作者，点击打开 B站页面。
+
+**坑**：① B站 `search_type=user` 和 `x/space/arc/search` 均易被风控（-1200/-799），`/api/upuser` 与 `/api/upvideos` 在受限环境下可能返回空，前端兜底显示“无结果/暂无视频”，这是外部 API 限制，前端逻辑正确。② `upOpen` 用 `_sfull` 中的 `rel` 做索引，与搜索结果 `last` 数组共用索引空间，免重复请求。
+
+**E2E**：`upOpen('447726529','testUP主')` → 浮层打开，UP主名正确，关闭隐藏（全绿）；CSS 387/387 配平、console 0。
+

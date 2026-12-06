@@ -183,6 +183,119 @@ def search(keyword, limit=20, log=None, retries=3):
     return out
 
 
+def search_user(keyword, limit=20, log=None, retries=3):
+    """B站 UP 主搜索（search_type=user），返回 UP 主列表：mid/name/face/fans/sign。"""
+    if _S is None:
+        return []
+    _ensure_cookie()
+    for attempt in range(max(1, retries)):
+        try:
+            r = _S.get(
+                _SEARCH,
+                params={
+                    "search_type": "user",
+                    "keyword": keyword,
+                    "page": 1,
+                    "page_size": min(50, max(1, int(limit))),
+                },
+                timeout=15,
+            )
+            j = r.json()
+        except Exception as e:
+            if log:
+                log("bili-user ERR %r" % (e,))
+            return []
+        code = j.get("code")
+        if code == 0:
+            break
+        if code in (-412, 412) or r.status_code == 412:
+            if attempt < retries - 1:
+                if log:
+                    log("bili-user 412，8s 后重试")
+                time.sleep(8)
+                global _cookie_ready
+                _cookie_ready = False
+                _ensure_cookie()
+                continue
+        if log:
+            log("bili-user code=%s msg=%s" % (code, str(j.get("message"))[:60]))
+        return []
+    res = ((j.get("data") or {}).get("result")) or []
+    out = []
+    for it in res:
+        mid = it.get("mid") or it.get("uid")
+        if not mid:
+            continue
+        face = it.get("face") or ""
+        if face.startswith("//"):
+            face = "https:" + face
+        out.append({
+            "mid": str(mid),
+            "name": _clean(it.get("name")),
+            "face": face,
+            "fans": int(it.get("fans") or 0),
+            "sign": _clean(it.get("sign")),
+        })
+    return out
+
+
+def search_up_videos(mid, keyword, limit=20, log=None, retries=3):
+    """UP 主视频列表：优先官方 x/space/arc/search（mid），退回
+    search_type=video 按 keyword 过滤并命中 author 匹配 mid 的视频。"""
+    if _S is None:
+        return []
+    _ensure_cookie()
+    mid_s = str(mid)
+    # 优先官方空间接口（部分环境无 wbi 签名时可能返回 -101，再走退路）
+    try:
+        r = _S.get(
+            "https://api.bilibili.com/x/space/arc/search",
+            params={
+                "mid": mid_s,
+                "pn": 1,
+                "ps": min(50, max(limit * 4, 20)),
+                "order": "pubdate",
+            },
+            timeout=15,
+        )
+        j = r.json()
+        if j.get("code") == 0:
+            res = ((j.get("data") or {}).get("list") or {}).get("vlist") or []
+            out = []
+            for it in res:
+                out.append({
+                    "bvid": it.get("bvid") or "",
+                    "title": _clean(it.get("title")),
+                    "author": _clean(it.get("author")),
+                    "duration": _dur_parse(it.get("duration")),
+                    "cover": (it.get("pic") or "").replace("//", "https://"),
+                    "page_url": "https://www.bilibili.com/video/%s" % (it.get("bvid") or ""),
+                })
+                if len(out) >= limit:
+                    break
+            if out:
+                return out
+    except Exception as e:
+        if log:
+            log("bili-upvideos ERR %r" % (e,))
+    # 退路：按 keyword 搜索视频，命中 author 匹配 mid
+    got = search(keyword, limit=min(60, max(limit * 4, 20)), log=log, retries=retries)
+    out = []
+    for t in got:
+        if (t.artists or "") == mid_s:
+            out.append({
+                "bvid": t.track_id,
+                "title": t.title,
+                "author": t.artists,
+                "duration": t.duration_s,
+                "cover": t.cover_url,
+                "page_url": t.page_url,
+            })
+            if len(out) >= limit:
+                break
+    return out
+
+
 def search_ytdlp(keyword, limit=20, retries=3):
     """旧路：yt-dlp 搜（约 15s）。API 不可用时兜底。"""
     fmt = _SEP.join(["%(id)s", "%(title)s", "%(duration)s", "%(uploader)s", "%(webpage_url)s"])

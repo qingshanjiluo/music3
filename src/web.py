@@ -959,6 +959,7 @@ body._nosplabel .mtspark-lastval{display:none}
       <span data-sm="artist">歌手</span>
       <span data-sm="album">专辑</span>
       <span data-sm="playlist">歌单</span>
+      <span data-sm="upuser">UP主</span>
       <span data-sm="mv">MV</span>
     </div>
     <input type="text" id="q" placeholder="歌名 歌手，如：晴天 周杰伦" autofocus>
@@ -2120,6 +2121,7 @@ async function doSearch(){
     if(searchMode==='artist')      return await doSearchArtist(q);
     if(searchMode==='album')       return await doSearchAlbum(q);
     if(searchMode==='playlist')    return await doSearchPlaylist(q);
+    if(searchMode==='upuser')      return await doSearchUpuser(q);
     else if(searchMode==='mv')     return await doSearchMV(q);
     const src=$('#bili').checked?'qq,netease,bilibili':'qq,netease';
     const d=await (await fetch(`/api/search?q=${encodeURIComponent(q)}&sources=${src}&limit=15`)).json();
@@ -2217,7 +2219,69 @@ async function doSearchPlaylist(q){
   }).join('');
   setMsg($('#msg'),'歌单「'+q+'」'+items.length+' 个（网易云）');
 }
-function fmtNum(n){return n>=10000?(Math.round(n/10000))+'万':String(n);}
+/* UP 主主页：B站 search_type=user，卡片展示 UP 主头像/名/粉丝/签名，点击进入其视频列表 */
+async function doSearchUpuser(q){
+  _toggleArtistCards(true);
+  setMsg($('#msg'),'搜UP主「'+q+'」…');
+  const d=await (await fetch(`/api/upuser?q=${encodeURIComponent(q)}&limit=20`)).json();
+  if(d.error){setMsg($('#msg'),'错误: '+d.error,'bad');return;}
+  const c=$('#scards');
+  const items=d.items||[];
+  if(!items.length){
+    c.innerHTML=`<div class="sgrp"><div class="sgrphead"><span class="salbum">没有匹配UP主</span></div><div class="slist"><div class="scrow"><div class="stitle">${emptyRows('换个UP主名试试','B站 UP 主搜索；若返回412说明B站风控，稍后再试')}</div></div></div></div>`;
+    setMsg($('#msg'),'UP主「'+q+'」无结果');
+    return;
+  }
+  c.innerHTML=items.map(u=>{
+    const cov=u.face?`<div class="acov"><img src="${esc(u.face)}" loading="lazy" alt=""></div>`:`<div class="acov acovph">◆</div>`;
+    const fans=u.fans?fmtNum(u.fans)+' 粉丝':'';
+    return `<div class="acard">${cov}<div class="acardbody">
+      <div class="acardtitle">${esc(u.name)}</div>
+      <div class="acardsub">${esc(u.sign||'')}${fans?' · '+fans:''}</div>
+      <div class="acardops"><span class="src src-bilibili">B站</span><button class="ghost sm" onclick="upOpen('${esc(u.mid||'').replace(/'/g,"\\'")}','${esc(u.name||'').replace(/'/g,"\\'")}')" title="进入UP主主页" aria-label="进入UP主主页">进入</button></div>
+    </div></div>`;
+  }).join('');
+  setMsg($('#msg'),'UP主「'+q+'」'+items.length+' 位（B站）');
+}
+/* UP 主主页：该 UP 主视频列表（x/space/arc/search 或 search_type=video 退路） */
+async function upOpen(mid, name){
+  const box=$('#singerbox'); const groups=$('#singergroups'); const nameEl=$('#singername'); const cntEl=$('#singercount');
+  if(!box||!groups)return;
+  nameEl.textContent=name||'UP 主';
+  box.hidden=false;
+  groups.innerHTML='<div class="scard"><div class="scardbody"><div class="scardtitle">加载中…</div></div></div>';
+  setMsg($('#msg'),'加载'+name+'的视频…');
+  try{
+    const d=await (await fetch(`/api/upvideos?mid=${encodeURIComponent(mid)}&kw=${encodeURIComponent('')}&limit=30`)).json();
+    const items=d.items||[];
+    if(!items.length){
+      groups.innerHTML='<div class="scard"><div class="scardbody"><div class="scardtitle">暂无视频</div></div></div>';
+      cntEl.textContent='0 首';
+      return;
+    }
+    let html='';
+    items.forEach((t,i)=>{
+      const cov=t.cover?`<div class="acov"><img src="${esc(t.cover)}" loading="lazy" alt=""></div>`:`<div class="acov acovph">◆</div>`;
+      const dur=fmtDur(t.duration);
+      html+=`<div class="scard">
+        <div class="scov">${cov}</div>
+        <div class="scardbody">
+          <div class="scardtitle">${esc(t.title)}</div>
+          <div class="scardsub">${dur}</div>
+          <div class="scardmeta">${esc(t.author||'UP主')}</div>
+          <div class="scardops">
+            <a class="ghost sm" href="${esc(t.page_url||'#')}" target="_blank" rel="noopener" title="打开B站页面">⛶</a>
+          </div>
+        </div>
+      </div>`;
+    });
+    groups.innerHTML=html;
+    cntEl.textContent=items.length+' 个视频';
+  }catch(e){setMsg($('#msg'),'加载失败: '+e,'bad');}
+}
+/* 关闭歌手/UP主主页浮层 */
+function singerClose(){ const box=$('#singerbox'); if(box) box.hidden=true; }
+function upOpenClose(){ singerClose(); }
 /* 歌手卡片渲染：按专辑分组（无专辑名的归「单曲/未收录」），卡片内每首一行（试听/下载/收藏） */
 function renderArtistCards(q, rows){
   /* 隐藏表格，改用卡片容器（#scards 静态挂在 #p-s 内） */
@@ -2779,6 +2843,7 @@ const SM_TIP = {
   artist:'歌手模式：纯歌手名搜全部曲目，按专辑分组卡片展示',
   album:'专辑模式：QQ+网易 歌曲搜索按专辑名命中聚合，专辑卡片展示',
   playlist:'歌单模式：网易云歌单搜索（type=1000），歌单卡片展示',
+  upuser:'UP主模式：B站搜UP主，卡片展示头像/名/粉丝，点击进入其视频列表',
   mv:'MV 模式：搜 B站视频当 MV 源，下载存为 mp4',
 };
 function applySM(){
@@ -2789,6 +2854,7 @@ function applySM(){
     : searchMode==='artist' ? '歌手名，如：周杰伦 / 洛天依'
     : searchMode==='album' ? '专辑名，如：叶惠美 / 七里香'
     : searchMode==='playlist' ? '歌单名/关键词，如：周杰伦 精选'
+    : searchMode==='upuser' ? 'UP主名/关键词，如：周杰伦 / 洛天依'
     : '歌名+MV，如：海阔天空 Beyond MV';
   $('#smodetip').textContent = SM_TIP[searchMode] || '';
   localStorage.setItem('m3_sm', searchMode);
@@ -7089,6 +7155,27 @@ class Handler(BaseHTTPRequestHandler):
                 limit = int(g("limit", "12"))
                 items = src_netease.search_playlists(q, limit=limit)
                 return self._send(200, {"name": q, "items": items})
+
+            # ---- UP 主搜索（B站 search_type=user）----
+            if u.path == "/api/upuser":
+                from . import src_bili
+                q = g("q", "").strip()
+                if not q:
+                    return self._send(400, {"error": "missing q"})
+                limit = int(g("limit", "12"))
+                items = src_bili.search_user(q, limit=limit)
+                return self._send(200, {"name": q, "items": items})
+
+            # ---- UP 主视频列表（B站 x/space/arc/search 或 search_type=video 退路）----
+            if u.path == "/api/upvideos":
+                from . import src_bili
+                mid = g("mid", "").strip()
+                kw = g("kw", "").strip()
+                if not mid:
+                    return self._send(400, {"error": "missing mid"})
+                limit = int(g("limit", "20"))
+                items = src_bili.search_up_videos(mid, kw, limit=limit)
+                return self._send(200, {"mid": mid, "name": kw, "items": items})
 
             # ---- MV 视频 ----
             if u.path == "/api/mv":
