@@ -7579,3 +7579,11 @@ R257 `#mtallfoldstat` 折叠记忆切 IIFE 展开态段切展开态 + 折叠态�
 
 **E2E**：`歌曲模式搜「晴天」→ 34 首卡片 → ≥0.8 0 首 → ≥0.5 12 首 → 切全部模式表格恢复 → 切回歌曲卡片保留 12 首（筛选态保持）`（全绿）；CSS 大括号 361/361 配平、console 0、截图 docs/shots/song_cards.png。
 
+---
+
+## 播放器 · 音频配MV
+
+**完善性（功能新增）**：播放器「更多控制」加**「配MV」**按钮。当前歌曲播放时，点配MV在搜 B站MV，嵌入 `player.bilibili.com/player.html?bvid=…` 浮层与音频同屏（静音默认，手动开声）；切歌自动关MV，关闭播放也关MV，避免残留 iframe。MV bvid 来自 `/api/mv?act=search&q=`（B站搜索端点）。
+
+**E2E**：`直接 play() 设当前歌曲 → 打开「更多控制」→ 点配MV → 浮层打开，iframe src 带 bvid → 关闭按钮隐藏浮层`（全绿）；CSS 大括号 367/367 配平、console 0 页面层无错误（两条 404 为 B站 iframe 外部资源，非本页代码）。
+

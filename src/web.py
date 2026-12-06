@@ -437,6 +437,12 @@ body._nosplabel .mtspark-lastval{display:none}
   font-size:19px;overflow:hidden;
 }
 .pcov img{width:100%;height:100%;object-fit:cover}
+/* 音频配MV浮层：与音频同屏，B站嵌入播放器 */
+.mvbox{position:fixed;left:50%;top:50%;transform:translate(-50%,-50%);width:720px;max-width:92vw;height:420px;max-height:88vh;background:#ffffff;border:1px solid var(--line);border-radius:10px;z-index:46;box-shadow:0 12px 40px rgba(0,0,0,.18);display:flex;flex-direction:column}
+.mvbox button{position:absolute;top:8px;right:10px;width:30px;height:30px;border-radius:50%;background:rgba(0,0,0,.08);border:0;color:var(--dim);cursor:pointer;font-size:16px;display:flex;align-items:center;justify-content:center}
+.mvbox button:hover{background:rgba(0,0,0,.16);color:var(--fg)}
+.mvbox iframe{flex:1;width:100%;height:100%;border:0;border-radius:10px;background:#000}
+@media (max-width:760px){.mvbox{width:92vw;height:52vh}}
 .pinfo{flex:1;min-width:0}
 .ptitle{font-size:13px;font-weight:600;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
 .partist{font-size:11.5px;color:var(--dim);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
@@ -1221,6 +1227,7 @@ body._nosplabel .mtspark-lastval{display:none}
       <button class="ghost sm" onclick="lyOpen()" role="menuitem">歌词</button>
       <button class="ghost sm" onclick="plOpen()" role="menuitem">播放列表</button>
       <button class="ghost sm" onclick="eqOpen()" role="menuitem">均衡器</button>
+      <button class="ghost sm" onclick="mvOpen()" role="menuitem">配MV</button>
       <button class="ghost sm" onclick="pmode.click()" role="menuitem">模式</button>
       <button class="ghost sm" onclick="prate.click()" role="menuitem">速度</button>
       <button class="ghost sm" onclick="pcloseBtn()" role="menuitem">关闭</button>
@@ -1229,6 +1236,11 @@ body._nosplabel .mtspark-lastval{display:none}
 </div>
 <audio id="audio" preload="none" crossorigin="anonymous"></audio>
 
+<!-- MV 配置浮层（与音频同屏，点「配MV」打开/关闭；B站嵌入播放器） -->
+<div class="mvbox" id="mvbox" hidden>
+  <button class="ghost sm" onclick="mvClose()" title="关闭MV" aria-label="关闭MV">✕</button>
+  <iframe id="mvframe" src="" allow="autoplay; encrypted-media; picture-in-picture" allowfullscreen></iframe>
+</div>
 <!-- 均衡器面板 -->
 <div class="eqpanel" id="eqpanel">
   <div class="eqhead">
@@ -1540,7 +1552,7 @@ function _saveQueue(force){
   })); }catch(e){ /* 队列超 localStorage 配额(约5MB)时静默放弃, 不影响播放 */ }
 }
 function play(rel, title, artist, list, idx){
-  curRel=rel; playList=list||[]; playIdx=(idx==null?-1:idx);
+  curRel=rel; mvClose(); playList=list||[]; playIdx=(idx==null?-1:idx);
   player.classList.add('on');
   fitWave();
   $('#ptitle').textContent=title||rel.split(/[\\\\/]/).pop();
@@ -1647,9 +1659,40 @@ $('#prate').onclick=()=>{
   playRate = RATES[(i + 1) % RATES.length];
   applyRate();
 };
+/* ---------- 音频配MV：当前歌曲关联 B站 MV，嵌入播放器与音频同屏 ---------- */
+let curMvBvid='';
+async function mvOpen(){
+  const box=$('#mvbox');
+  if(!box)return;
+  if(!box.hidden){ mvClose(); return; }
+  const title=$('#ptitle').textContent||'';
+  const artist=$('#partist').textContent||'';
+  if(!title){ setMsg($('#msg'),'没有当前歌曲，无法配 MV','bad'); return; }
+  setMsg($('#msg'),'查找 MV：'+title+' …');
+  try{
+    const q=encodeURIComponent(title+(artist?' '+artist:''));
+    const d=await (await fetch(`/api/mv?act=search&q=${q}&limit=1`,{credentials:'include'})).json();
+    const items=d.items||[];
+    if(!items.length){ setMsg($('#msg'),'未找到「'+title+'」的 MV','bad'); return; }
+    const it=items[0];
+    const bvid=it.bvid||it.id||'';
+    if(!bvid){ setMsg($('#msg'),'MV 无 bvid，无法嵌入','bad'); return; }
+    curMvBvid=bvid;
+    const iframe=$('#mvframe');
+    iframe.src='https://player.bilibili.com/player.html?bvid='+encodeURIComponent(bvid)+'&autoplay=0&high_quality=1';
+    box.hidden=false;
+    setMsg($('#msg'),'已配 MV：「'+(it.title||title)+'」','ok');
+  }catch(e){ setMsg($('#msg'),'配 MV 失败: '+e,'bad'); }
+}
+function mvClose(){
+  const box=$('#mvbox'); const iframe=$('#mvframe');
+  if(box) box.hidden=true;
+  if(iframe) iframe.src='';
+  curMvBvid='';
+}
 $('#pclose').onclick=()=>{
   audio.pause(); audio.src=''; player.classList.remove('on');
-  setPlayIcon(false); curRel=''; stopWave();
+  setPlayIcon(false); curRel=''; stopWave(); mvClose();
 };
 audio.ontimeupdate=()=>{
   const p=audio.currentTime/(audio.duration||1)*100;
