@@ -754,6 +754,21 @@ body._nosplabel .mtspark-lastval{display:none}
   font-size:11px;color:var(--dim);background:#f4f2ec;padding:8px 10px;border-radius:8px;
   white-space:pre-wrap;line-height:1.5;
 }
+/* 批量下载任务卡（多任务并发） */
+.jcard{
+  background:var(--panel);border:1px solid var(--line);border-radius:var(--radius);
+  padding:10px 12px;margin-bottom:10px;
+}
+.jhead{display:flex;justify-content:space-between;align-items:center;gap:8px;margin-bottom:6px}
+.jtitle{font-size:12.5px;font-weight:600;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;flex:1}
+.jbadge{font-size:10.5px;padding:2px 8px;border-radius:99px;background:rgba(196,56,31,.1);color:var(--acc);border:1px solid rgba(196,56,31,.35)}
+.jbadge.jstate-running{background:rgba(31,107,94,.1);color:#1f6b5e;border-color:rgba(31,107,94,.35)}
+.jact{display:flex;gap:6px;flex:0 0 auto}
+.jmeta{font-size:11px;color:var(--dim);margin-top:6px}
+.jmeta .kws{white-space:nowrap;overflow:hidden;text-overflow:ellipsis;max-width:260px;display:inline-block}
+.jmeta .jn{color:var(--fg);font-weight:600;margin-left:6px}
+.jtime{font-size:11px;color:var(--dim)}
+.jlogwrap{margin-top:8px}
 
 /* 网格卡（曲库） */
 .grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(148px,1fr));gap:var(--gap-grid);min-height:120px}
@@ -6059,8 +6074,10 @@ $('#hclear').onclick = async()=>{
   loadHistory();
 };
 
-/* ---------- 批量（SSE） ---------- */
-let es=null, curJob='';
+/* ---------- 批量（SSE，多任务并发） ---------- */
+let jobMap=new Map();   /* jid -> {es, card} */
+let jobMeta=new Map();  /* jid -> {keywords,n,workers,bili,dest} */
+let curJob='';
 $('#bstart').onclick=async()=>{
   const raw=$('#bkws').value.trim();
   if(!raw)return;
@@ -6068,7 +6085,6 @@ $('#bstart').onclick=async()=>{
   if(!kws.length)return;
   $('#bstop').disabled=false;
   setMsg($('#msg'),'');
-  $('#jobbox').innerHTML='';
   try{
     const r=await fetch('/api/queue',{
       method:'POST',
@@ -6077,18 +6093,23 @@ $('#bstart').onclick=async()=>{
     });
     const d=await r.json();
     if(d.error){alert('错误: '+d.error);return;}
-    curJob=d.job;
-    subscribe(d.job, kws.length);
+    const jid=d.job;
+    curJob=jid;
+    jobMeta.set(jid,{keywords:kws,n:+$('#bn').value||1,workers:+$('#bw').value||3,bili:$('#bbili').checked,dest:($('#bdest').value||'').trim()});
+    subscribe(jid, kws.length, kws);
   }catch(e){alert('失败: '+e);}
 };
 $('#bstop').onclick=async()=>{
   if(!curJob)return;
   await fetch('/api/job/cancel?id='+curJob);
   $('#bstop').disabled=true;
+  const j=jobMap.get(curJob);
+  if(j){ j.es.close(); j.es=null; jobMap.delete(curJob); }
 };
 $('#bclear').onclick=()=>{
-  if(es){es.close();es=null;}
-  curJob=null;
+  jobMap.forEach((j,jid)=>{ if(j.es){ j.es.close(); j.es=null; } });
+  jobMap.clear(); jobMeta.clear();
+  curJob='';
   $('#bstop').disabled=true;
   $('#jobbox').innerHTML=emptyBox('⇩','队列已清空','在上方填写关键词后点「开始下载」','支持多行 / 逗号分隔多个关键词','<button class="ghost sm" onclick="_focusKw()">填关键词</button>');
 };
@@ -6137,49 +6158,89 @@ function bfolderClose(){
 }
 /* ---------- 批量页冷启动空态 ---------- */
 $('#jobbox').innerHTML=emptyBox('⇩','还没有下载任务','多行或逗号分隔关键词 → 每词下载几首 → 点「开始下载」','下载进度、成功/跳过/失败实时显示在这张卡片上','<button class="ghost sm" onclick="_focusKw()">填关键词</button>');
-function subscribe(jid, total){
-  if(es){es.close();es=null;}
+function subscribe(jid, total, keywords){
+  const meta=jobMeta.get(jid)||{keywords:keywords||[],n:1,workers:3,bili:false,dest:''};
+  const kws=meta.keywords||keywords||[];
   const card=document.createElement('div');
-  card.className='jobcard'; card.id='jc-'+jid;
-  card.innerHTML=`<div class="jobhead">
-      <div class="jobtitle">批量下载 · ${jid}</div>
-      <div class="n" id="js-${jid}">连接中…</div>
+  card.className='jcard'; card.id='jc-'+jid;
+  card.innerHTML=`
+    <div class="jhead">
+      <div class="jleft">
+        <span class="jtitle">${esc((meta.keywords&&meta.keywords[0])||'批量下载')}${meta.keywords&&meta.keywords.length>1?' · 共'+meta.keywords.length+'首':''}</span>
+        <span class="jbadge jstate-running">运行中</span>
+      </div>
+      <div class="jact">
+        <button class="ghost sm" onclick="jobRetry('${jid}')" title="重新下载失败/全部">重试</button>
+        <button class="ghost sm" onclick="jobRemove('${jid}')" title="移除此卡片">移除</button>
+      </div>
     </div>
+    <div class="jmeta"><span class="kws">${esc(kws.slice(0,3).join('、'))}${kws.length>3?' …':''}</span> <span class="jn">第0/${total} 首</span></div>
     <div class="pbar2"><i id="jp-${jid}"></i></div>
     <div class="jobmeta">
       <span>进度 <b id="jd-${jid}">0</b>/<b id="jt-${jid}">${total}</b></span>
       <span>成功 <b id="jo-${jid}" style="color:var(--ok)">0</b></span>
       <span>跳过 <b id="jk-${jid}">0</b></span>
       <span>失败 <b id="jf-${jid}" style="color:var(--bad)">0</b></span>
+      <span class="jtime" id="jtime-${jid}">0s</span>
     </div>
-    <div class="joblog" id="jl-${jid}"></div>`;
+    <div class="jlogwrap">
+      <div class="joblog" id="jl-${jid}"></div>
+    </div>
+  `;
   $('#jobbox').prepend(card);
 
-  es=new EventSource('/api/job/sse?id='+jid);
+  const es=new EventSource('/api/job/sse?id='+jid);
+  jobMap.set(jid,{es});
+  let startT=Date.now();
+  const $j=(id)=>document.getElementById(id+'-'+jid);
   es.addEventListener('progress',ev=>{
     const s=JSON.parse(ev.data);
     const tot=s.total||1;
-    $('#jd-'+jid).textContent=s.done;
-    $('#jt-'+jid).textContent=s.total;
-    $('#jo-'+jid).textContent=s.ok;
-    $('#jk-'+jid).textContent=s.skip;
-    $('#jf-'+jid).textContent=s.fail;
-    $('#jp-'+jid).style.width=Math.min(100,(s.done/tot)*100)+'%';
-    if(s.lines) $('#jl-'+jid).textContent=s.lines.slice(-40).join('\\n');
-    $('#js-'+jid).textContent=s.state==='running'?'运行中':s.state;
-    $('#jl-'+jid).scrollTop=$('#jl-'+jid).scrollHeight;
+    const jd=$j('jd-'+jid); if(jd) jd.textContent=s.done;
+    const jt=$j('jt-'+jid); if(jt) jt.textContent=s.total;
+    const jo=$j('jo-'+jid); if(jo) jo.textContent=s.ok;
+    const jk=$j('jk-'+jid); if(jk) jk.textContent=s.skip;
+    const jf=$j('jf-'+jid); if(jf) jf.textContent=s.fail;
+    const jp=$j('jp-'+jid); if(jp) jp.style.width=Math.min(100,(s.done/tot)*100)+'%';
+    if(s.lines){
+      const lines=s.lines.slice(-40);
+      const jl=$j('jl-'+jid); if(jl) jl.innerHTML=lines.map(l=>esc(l)).join('<br>');
+    }
+    const js=$j('js-'+jid); if(js) js.textContent=s.state==='running'?'运行中':(s.state||'');
+    const jtime=$j('jtime-'+jid); if(jtime) jtime.textContent=Math.max(0,Math.round((Date.now()-startT)/1000))+'s';
+    const jlEl=$j('jl-'+jid); if(jlEl) jlEl.scrollTop=jlEl.scrollHeight;
   });
   es.addEventListener('done',ev=>{
     const d=JSON.parse(ev.data);
-    $('#js-'+jid).textContent=d.state==='done'?'完成':d.state;
-    $('#jp-'+jid).style.width='100%';
+    const js=$j('js-'+jid); if(js) js.textContent=d.state==='done'?'完成':(d.state||'');
+    const jp=$j('jp-'+jid); if(jp) jp.style.width='100%';
     $('#bstop').disabled=true;
-    es.close(); es=null;
+    if(es){ es.close(); es=null; jobMap.delete(jid); }
     loadStat();
   });
-  es.onerror=()=>{ $('#js-'+jid).textContent='连接断开'; };
+  es.onerror=()=>{
+    const js=$j('js-'+jid); if(js) js.textContent='连接断开';
+    if(es){ es.close(); es=null; jobMap.delete(jid); }
+  };
 }
-
+function jobRetry(jid){
+  const m=jobMeta.get(jid);
+  if(!m){ setMsg($('#msg'),'找不到该任务的参数','bad'); return; }
+  $('#bkws').value=(m.keywords||[]).join('\n');
+  $('#bn').value=m.n||1;
+  $('#bw').value=m.workers||3;
+  $('#bbili').checked=!!m.bili;
+  $('#bdest').value=m.dest||'';
+  $('#bstart').click();
+}
+function jobRemove(jid){
+  const j=jobMap.get(jid);
+  if(j&&j.es){ j.es.close(); j.es=null; }
+  jobMap.delete(jid); jobMeta.delete(jid);
+  const c=document.getElementById('jc-'+jid);
+  if(c) c.remove();
+  if(jobMap.size===0){ $('#bstop').disabled=true; curJob=''; }
+}
 /* ---------- 清理 ---------- */
 $('#dlist').innerHTML=emptyBox('⌕','还没扫描','选一种比对方式 → 点「扫描重复」','会找出重复组与临时残留文件，删除前先预览');
 $('#scan').onclick=async()=>{
