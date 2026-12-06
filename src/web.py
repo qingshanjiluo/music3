@@ -585,6 +585,14 @@ body._nosplabel .mtspark-lastval{display:none}
 .scardmeta{font-size:11px;color:var(--dim);margin-top:3px}
 .scard-empty{padding:14px;color:var(--dim);text-align:center;background:var(--panel);border-radius:10px}
 .scardops{display:flex;align-items:center;gap:6px;margin-top:6px}
+.sartist{color:var(--acc);cursor:pointer;text-decoration:underline;text-decoration-style:dotted;text-decoration-thickness:0.5px}
+.sartist:hover{color:#c4381f;text-decoration:underline}
+/* 歌手主页浮层 */
+.singerbox{position:fixed;left:50%;top:50%;transform:translate(-50%,-50%);width:700px;max-width:94vw;max-height:88vh;background:#ffffff;border:1px solid var(--line);border-radius:10px;z-index:47;box-shadow:0 12px 40px rgba(0,0,0,.18);display:flex;flex-direction:column}
+.singerhead{display:flex;align-items:center;justify-content:space-between;padding:10px 14px;border-bottom:1px solid var(--line)}
+.singerhead b{font-size:15px}
+.singergroups{flex:1;overflow:auto;padding:8px 14px}
+@media (max-width:760px){.singerbox{width:92vw;height:82vh}}
 /* 通用搜索筛选行（分数/来源/排序） */
 #sfilter{gap:8px}
 #sscore,#ssort{font-size:12px;padding:5px 8px;border:1px solid var(--line);border-radius:7px;background:var(--panel);color:var(--fg)}
@@ -593,6 +601,18 @@ body._nosplabel .mtspark-lastval{display:none}
 .schip.on{background:rgba(196,56,31,.1);border-color:rgba(196,56,31,.45);color:var(--fg);font-weight:600}
 .schip:hover{border-color:var(--acc)}
 #scount{margin-left:auto}
+/* 批量下载文件夹选择浮层 */
+.foldpanel{position:fixed;left:50%;top:50%;transform:translate(-50%,-50%);width:460px;max-width:92vw;max-height:78vh;background:#ffffff;border:1px solid var(--line);border-radius:10px;z-index:46;box-shadow:0 12px 40px rgba(0,0,0,.18);display:flex;flex-direction:column}
+.foldhead{display:flex;align-items:center;justify-content:space-between;padding:10px 14px;border-bottom:1px solid var(--line)}
+.foldhead b{font-size:13px}
+.foldcrumbs{font-size:12px;color:var(--dim);padding:8px 14px;border-bottom:1px solid rgba(0,0,0,.04)}
+.foldlist{flex:1;overflow:auto;padding:8px 14px}
+.folditem{display:flex;align-items:center;justify-content:space-between;padding:7px 10px;border-radius:7px;cursor:pointer}
+.folditem:hover{background:rgba(196,56,31,.06)}
+.folditem .n{font-size:11px;color:var(--dim)}
+.foldfoot{display:flex;align-items:center;justify-content:space-between;padding:10px 14px;border-top:1px solid rgba(0,0,0,.04)}
+.foldfoot .n{font-size:12px;color:var(--dim)}
+@media (max-width:520px){.foldpanel{width:92vw}}
 /* 搜索结果分组标签 */
 .gtag{
   display:inline-block;font-size:10px;line-height:1;padding:3px 5px;margin-right:6px;
@@ -1081,9 +1101,23 @@ body._nosplabel .mtspark-lastval{display:none}
     <label class="chk">并发 <input type="number" id="bw" value="3" min="1" max="8" style="width:52px;flex:0 0 auto;padding:6px 8px"> 线程</label>
     <label class="chk"><input type="checkbox" id="bbili"> 含B站</label>
     <label class="chk">到 <input type="text" id="bdest" placeholder="目标子目录（留空=按来源分目录）" style="min-width:150px;width:200px;flex:0 0 auto;padding:7px 9px;font-size:12.5px"></label>
+    <button class="ghost sm" id="bfolder" title="从曲库目录中选作为下载目标">选文件夹</button>
     <button id="bstart">开始下载</button>
     <button class="ghost" id="bstop">停止</button>
     <button class="ghost sm" id="bclear" title="关掉事件流并清空已完成的下载卡片">清空队列</button>
+  </div>
+  <!-- 文件夹选择浮层：选曲库子目录作为下载目标，写入 bdest -->
+  <div class="foldpanel" id="bfoldpanel" hidden>
+    <div class="foldhead">
+      <b>选择下载文件夹</b>
+      <button class="ghost sm" onclick="bfolderClose()" title="关闭">✕</button>
+    </div>
+    <div class="foldcrumbs" id="bfoldcrumbs">全部目录</div>
+    <div class="foldlist" id="bfoldlist"></div>
+    <div class="foldfoot">
+      <span class="n" id="bfoldsel">未选择</span>
+      <button class="ghost sm" onclick="bfolderPick()" title="确认选中当前目录为下载目标">选中此目录</button>
+    </div>
   </div>
   <div id="jobbox"></div>
 </div>
@@ -1240,6 +1274,15 @@ body._nosplabel .mtspark-lastval{display:none}
 <div class="mvbox" id="mvbox" hidden>
   <button class="ghost sm" onclick="mvClose()" title="关闭MV" aria-label="关闭MV">✕</button>
   <iframe id="mvframe" src="" allow="autoplay; encrypted-media; picture-in-picture" allowfullscreen></iframe>
+</div>
+<!-- 歌手主页浮层：点歌曲卡片/专辑卡片的歌手名打开，该歌手全部歌曲按专辑分组 -->
+<div class="singerbox" id="singerbox" hidden>
+  <button class="ghost sm" onclick="singerClose()" title="关闭" aria-label="关闭">✕</button>
+  <div class="singerhead">
+    <b id="singername">歌手</b>
+    <span class="n" id="singercount">0 首 · 0 张专辑</span>
+  </div>
+  <div class="singergroups" id="singergroups"></div>
 </div>
 <!-- 均衡器面板 -->
 <div class="eqpanel" id="eqpanel">
@@ -2212,6 +2255,42 @@ function renderArtistCards(q, rows){
   });
   if(cards){cards.innerHTML=html; cards.hidden=false;}
 }
+/* 歌手主页：点歌手名打开，该歌手全部歌曲按专辑分组，每首可试听/下载/收藏 */
+function singerOpen(artistName){
+  const box=$('#singerbox'); const groups=$('#singergroups'); const nameEl=$('#singername'); const cntEl=$('#singercount');
+  if(!box||!groups)return;
+  const rows=_sfull.filter(t=>{
+    const a=t.artists||''; return a===artistName || a.includes(artistName) || artistName.includes(a);
+  });
+  nameEl.textContent=artistName;
+  const byAlbum=new Map();
+  rows.forEach(t=>{ const g=t.album||'单曲 / 未收录'; if(!byAlbum.has(g)) byAlbum.set(g,[]); byAlbum.get(g).push(t); });
+  let html='';
+  byAlbum.forEach((items,g)=>{
+    html+=`<div class="sgrp"><div class="sgrphead"><span class="salbum">${esc(g)}</span><span class="n">${items.length} 首</span></div><div class="slist">`;
+    items.forEach((t,i)=>{
+      const sc=(t.score===null||t.score===undefined)?'':`<span class="sc ${scCls(t.score)}">${Number(t.score).toFixed(2)}</span>`;
+      html+=`<div class="scrow">
+        <button class="ghost sm splay" onclick="previewOneByRel('${esc(t.rel||'').replace(/'/g,"\\'")}')" title="在线试听" aria-label="在线试听">▶</button>
+        <div class="stitle">${esc(t.title)}${sc}</div>
+        <span class="src ${srcCls(t.source)}">${t.source}</span>
+        <span class="n sdur">${fmtDur(t.duration)}</span>
+        <button class="ghost sm" onclick="favAddByRel('${esc(t.rel||'').replace(/'/g,"\\'")}')" title="加入收藏" aria-label="加入收藏">★</button>
+        <button class="ghost sm" onclick="dlOneByRel('${esc(t.rel||'').replace(/'/g,"\\'")}')" title="下载" aria-label="下载">⬇</button>
+      </div>`;
+    });
+    html+='</div></div>';
+  });
+  groups.innerHTML=html||'<div class="scard"><div class="scardbody"><div class="scardtitle">无歌曲</div></div></div>';
+  cntEl.textContent=rows.length+' 首 · '+byAlbum.size+' 张专辑';
+  box.hidden=false;
+}
+function singerClose(){ const box=$('#singerbox'); if(box) box.hidden=true; }
+/* 歌手主页内歌曲按 rel 调用预听/收藏/下载（按 rel 从 last/_sfull 找索引） */
+function findIdxByRel(rel){ return last.findIndex(t=> (t.rel||'')===rel ); }
+function previewOneByRel(rel){ const i=findIdxByRel(rel); if(i>=0) previewOne(i); }
+function favAddByRel(rel){ const i=findIdxByRel(rel); if(i>=0) favAdd(i); }
+function dlOneByRel(rel){ const i=findIdxByRel(rel); if(i>=0) dlOne(i); }
 /* 切回非歌手模式时隐藏卡片、显表格；歌手模式显卡片、隐表格 */
 function _toggleArtistCards(on){
   const cards=$('#scards');
@@ -2268,7 +2347,7 @@ function renderRows(rows, grouped){
         <div class="scov">${cover}</div>
         <div class="scardbody">
           <div class="scardtitle">${esc(t.title)}${score}</div>
-          <div class="scardsub">${esc(t.artists||'-')}${album}</div>
+          <div class="scardsub"><span class="sartist" onclick="singerOpen('${esc(t.artists||'').replace(/'/g,"\\'")}')">${esc(t.artists||'-')}</span>${album}</div>
           <div class="scardmeta">${fmtDur(t.duration)} · <span class="src ${srcCls(t.source)}">${t.source}</span></div>
           <div class="scardops">
             <button class="ghost sm" onclick="previewOne(${i})" title="在线试听" aria-label="在线试听">▶</button>
@@ -5948,7 +6027,49 @@ $('#bclear').onclick=()=>{
   $('#jobbox').innerHTML=emptyBox('⇩','队列已清空','在上方填写关键词后点「开始下载」','支持多行 / 逗号分隔多个关键词','<button class="ghost sm" onclick="_focusKw()">填关键词</button>');
 };
 function _focusKw(){ const e=$('#bkws'); if(e){ e.focus(); e.scrollIntoView({block:'center'}); } }
-/* 批量页冷启动空态 */
+/* ---------- 批量下载文件夹选择 ---------- */
+let bfoldSub='';
+$('#bfolder').onclick=bfolderOpen;
+async function bfolderOpen(){
+  const box=$('#bfoldpanel'); if(!box)return;
+  bfoldSub='';
+  $('#bfoldsel').textContent='未选择';
+  box.hidden=false;
+  await bfolderLoad('');
+}
+async function bfolderLoad(sub){
+  bfoldSub=sub;
+  try{
+    const d=await (await fetch('/api/ls?sub='+encodeURIComponent(sub))).json();
+    const crumbs=$('#bfoldcrumbs');
+    const list=$('#bfoldlist');
+    const pathParts = sub ? sub.split(/[\\/]/).filter(Boolean) : [];
+    crumbs.innerHTML = pathParts.map((p,i)=>{
+      const pref = pathParts.slice(0,i+1).join('\\');
+      return `<span class="cb" onclick="bfolderLoad('${esc(pref)}')">${esc(p)}</span>${i<pathParts.length-1?' › ':''}`;
+    }).join('') || '全部目录';
+    const dirs = d.dirs||[];
+    if(sub){
+      list.innerHTML = `<div class="folditem" onclick="bfolderLoad('')">⤴ 返回上级</div>` +
+        dirs.map(x=>
+          `<div class="folditem" onclick="bfolderLoad('${esc(sub?'\\'+x.name:x.name)}')">📁 ${esc(x.name)} <span class="n">${x.count} 首</span></div>`).join('');
+    }else{
+      list.innerHTML = dirs.map(x=>
+        `<div class="folditem" onclick="bfolderLoad('${esc(x.name)}')">📁 ${esc(x.name)} <span class="n">${x.count} 首</span></div>`).join('');
+    }
+  }catch(e){ $('#bfoldlist').innerHTML='加载失败: '+e; }
+}
+function bfolderPick(){
+  if(!bfoldSub && bfoldSub!==''){ setMsg($('#msg'),'请先选择一个文件夹','bad'); return; }
+  $('#bdest').value = bfoldSub;
+  $('#bdest').dispatchEvent(new Event('input'));
+  bfolderClose();
+  setMsg($('#msg'),'下载目标：'+(bfoldSub||'按来源分目录'),'ok');
+}
+function bfolderClose(){
+  $('#bfoldpanel').hidden=true;
+}
+/* ---------- 批量页冷启动空态 ---------- */
 $('#jobbox').innerHTML=emptyBox('⇩','还没有下载任务','多行或逗号分隔关键词 → 每词下载几首 → 点「开始下载」','下载进度、成功/跳过/失败实时显示在这张卡片上','<button class="ghost sm" onclick="_focusKw()">填关键词</button>');
 function subscribe(jid, total){
   if(es){es.close();es=null;}
