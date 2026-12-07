@@ -1019,6 +1019,38 @@ body._nosplabel .mtspark-lastval{display:none}
   </div>
 </div>
 
+<!-- 批量重命名弹窗（body 顶层：不能在 pane 内，否则 pane 非激活时 display:none） -->
+<div class="modal" id="renmodal" role="dialog" aria-modal="true" aria-labelledby="rentitle">
+  <div class="mbox" style="max-width:560px">
+    <button class="mclose" id="renclose" aria-label="关闭">✕</button>
+    <div class="mtitle" id="rentitle">批量重命名</div>
+    <div class="mver" id="rencount">已选 0 首</div>
+    <div class="setrow" style="flex-direction:column;align-items:stretch">
+      <span class="k">规则</span>
+      <select id="renmode">
+        <option value="prefix">加前缀（在歌名前插入）</option>
+        <option value="suffix">加后缀（在歌名后追加）</option>
+        <option value="replace">替换（把 A 换成 B）</option>
+        <option value="clean">清理非法字符（: * ? " &lt; &gt; | 与多余空格）</option>
+      </select>
+    </div>
+    <div class="setrow" style="flex-direction:column;align-items:stretch" id="renrow1">
+      <span class="k" id="renarg1k">前缀内容</span>
+      <input type="text" id="renarg1" placeholder="如：周杰伦 - ">
+    </div>
+    <div class="setrow" style="flex-direction:column;align-items:stretch;display:none" id="renrow2">
+      <span class="k">替换为</span>
+      <input type="text" id="renarg2" placeholder="留空 = 删除匹配内容">
+    </div>
+    <div class="mnote" id="rennote" style="max-height:210px;overflow:auto;white-space:pre-wrap;line-height:1.65">先选规则 → 点「预览」，确认无误再「应用」。</div>
+    <div class="mactions">
+      <button class="ghost" id="renpreview">预览</button>
+      <button class="ghost" id="renapply" disabled>应用</button>
+      <button class="ghost" onclick="renClose()">取消</button>
+    </div>
+  </div>
+</div>
+
 <div class="tabs" role="tablist" aria-label="主导航">
   <div class="tab on" role="tab" aria-selected="true" data-p="s" aria-selected=" on" aria-controls="p-s">搜索</div>
   <div class="tab" role="tab" data-p="b" aria-selected="" aria-controls="p-b">曲库</div>
@@ -1123,6 +1155,7 @@ body._nosplabel .mtspark-lastval{display:none}
     <span class="selcount" id="lselcount">已选 0 首</span>
     <button class="ghost sm" id="lselpl">加入播放列表</button>
     <button class="ghost sm" id="lselfav">加入收藏</button>
+    <button class="ghost sm" id="lselren">重命名…</button>
     <button class="ghost sm" id="lselmove">移动到…</button>
     <button class="danger sm" id="lseldel">批量删除</button>
   </div>
@@ -3126,6 +3159,83 @@ $('#lselfav').onclick = async ()=>{
                             : ('收藏失败: '+(r.error||'')), r.ok?'ok':'bad');
   }catch(e){ setMsg($('#bmsg'),'收藏失败: '+e,'bad'); }
 };
+/* ---------- 曲库批量重命名 ---------- */
+const REN_REASON = {
+  missing:'文件不存在', exists:'目标已存在', unchanged:'规则未改变名字',
+  'empty-name':'结果为空', 'illegal-char':'含非法字符',
+};
+function renClose(){ $('#renmodal').classList.remove('on'); }
+function renModeSync(){
+  const m = $('#renmode').value;
+  const row2 = $('#renrow2'), k1 = $('#renarg1k'), a1 = $('#renarg1');
+  row2.style.display = (m === 'replace') ? '' : 'none';
+  if(m === 'prefix'){ k1.textContent = '前缀内容'; a1.placeholder = '如：周杰伦 - '; a1.style.display=''; }
+  else if(m === 'suffix'){ k1.textContent = '后缀内容'; a1.placeholder = '如： (Live)'; a1.style.display=''; }
+  else if(m === 'replace'){ k1.textContent = '查找（A）'; a1.placeholder = '如： - 副本'; a1.style.display=''; }
+  else { a1.style.display = 'none'; }         // clean 不需要参数
+  $('#renapply').disabled = true;
+  $('#rennote').textContent = '先选规则 → 点「预览」，确认无误再「应用」。';
+}
+function renOpen(){
+  const n = _libSel.size;
+  if(!n){ setMsg($('#bmsg'),'没有选中的曲目','bad'); return; }
+  $('#rencount').textContent = '已选 ' + n + ' 首（同名冲突的会自动跳过）';
+  $('#rennote').textContent = '先选规则 → 点「预览」，确认无误再「应用」。';
+  $('#renapply').disabled = true;
+  renModeSync();
+  $('#renmodal').classList.add('on');
+}
+async function _renCall(dry){
+  const rels = [..._libSel];
+  if(!rels.length) return null;
+  const m = $('#renmode').value;
+  return await (await fetch('/api/track/rename-batch', {method:'POST',
+    headers:{'Content-Type':'application/json'},
+    body: JSON.stringify({rels, mode:m, arg1:$('#renarg1').value, arg2:$('#renarg2').value, dry})})).json();
+}
+async function renPreview(){
+  const note = $('#rennote');
+  note.textContent = '预览中…';
+  try{
+    const r = await _renCall(true);
+    if(!r){ note.textContent='没有选中的曲目'; return; }
+    if(r.error){ note.textContent = '出错：' + r.error; $('#renapply').disabled = true; return; }
+    const will = r.plan.filter(p=>p[2]==='ok');
+    const skip = r.plan.filter(p=>p[2]!=='ok');
+    const lines = will.slice(0,40).map(p=>{
+      const from = p[0].split(/[\\/]/).pop();
+      const to = (p[1]||'').split(/[\\/]/).pop();
+      return '• ' + from + '\n  → ' + to;
+    });
+    const skipped = skip.slice(0,12).map(p=>'· ' + p[0].split(/[\\/]/).pop() + '：' + (REN_REASON[p[2]]||p[2]));
+    note.textContent = '将改名 ' + will.length + ' 首'
+      + (skip.length ? ('，跳过 ' + skip.length + ' 首') : '')
+      + (will.length > 40 ? '\n（仅显示前 40 条，共 ' + will.length + ' 条）' : '')
+      + '\n\n' + lines.join('\n')
+      + (skipped.length ? ('\n\n— 跳过 —\n' + skipped.join('\n')) : '');
+    $('#renapply').disabled = (will.length === 0);
+  }catch(e){ note.textContent = '预览失败：' + e; $('#renapply').disabled = true; }
+}
+async function renApply(){
+  const r0 = await _renCall(true);
+  if(!r0 || r0.error || r0.will_rename === 0){ setMsg($('#bmsg'),'没有可改名的文件','bad'); return; }
+  if(!confirm('确认把 ' + r0.will_rename + ' 首按当前规则改名？\n（冲突/无效的会跳过，不覆盖）')) return;
+  try{
+    const r = await _renCall(false);
+    const skip = (r.plan||[]).filter(p=>p[2]!=='ok').length;
+    const msg = r.ok ? ('已重命名 ' + r.renamed + ' 首' + (skip?('，跳过 '+skip+' 首'):'')) : '没有改名任何文件';
+    renClose();
+    _libSelClear();
+    await openDir(curSub||'');
+    setMsg($('#bmsg'), msg, r.ok?'ok':'bad');
+  }catch(e){ setMsg($('#bmsg'),'重命名失败: '+e,'bad'); }
+}
+$('#lselren').onclick = renOpen;
+$('#renclose').onclick = renClose;
+$('#renmode').onchange = renModeSync;
+$('#renpreview').onclick = renPreview;
+$('#renapply').onclick = renApply;
+$('#renmodal').onclick = (e)=>{ if(e.target.id === 'renmodal') renClose(); };
 $('#lselmove').onclick = ()=>{
   if(!_libSel.size){ setMsg($('#bmsg'),'没有选中的曲目','bad'); return; }
   bfolderOpenFor('move');
@@ -8124,6 +8234,85 @@ class Handler(BaseHTTPRequestHandler):
                     "skipped": skipped,
                 },
             )
+
+        if u.path == "/api/track/rename-batch":
+            # 批量重命名：prefix(加前缀) / suffix(加后缀) / replace(替换) / clean(清非法字符)
+            import re as _re4
+
+            from . import stream as _st6
+
+            rels = body.get("rels")
+            if not isinstance(rels, list) or not rels:
+                return self._send(400, {"error": "rels required"})
+            mode = str(body.get("mode") or "prefix")
+            a1 = str(body.get("arg1") or "")
+            a2 = str(body.get("arg2") or "")
+            dry = bool(body.get("dry", True))
+            if mode not in ("prefix", "suffix", "replace", "clean"):
+                return self._send(400, {"error": "bad mode", "mode": mode})
+            if mode in ("prefix", "suffix", "replace") and not a1:
+                return self._send(400, {"error": "arg1 required for mode " + mode})
+            _ILLEGAL = '\\/:*?"<>|'
+            root = os.path.abspath(library.DEFAULT_ROOT)
+            plan, seen = [], {}
+            for r in rels[:800]:
+                src = _st6.safe_join(root, str(r))
+                if not src or not os.path.isfile(src):
+                    plan.append([str(r), None, "missing"])
+                    continue
+                d = os.path.dirname(src)
+                base = os.path.basename(src)
+                stem, ext = os.path.splitext(base)
+                if mode == "prefix":
+                    ns = a1 + stem
+                elif mode == "suffix":
+                    ns = stem + a1
+                elif mode == "replace":
+                    ns = stem.replace(a1, a2) if a1 in stem else stem
+                else:  # clean
+                    ns = _re4.sub(r'[\\/:*?"<>|]+', " ", stem)
+                    ns = _re4.sub(r"\s+", " ", ns).strip()
+                if not ns.strip():
+                    plan.append([str(r), None, "empty-name"])
+                    continue
+                if any(ch in _ILLEGAL for ch in ns):
+                    plan.append([str(r), None, "illegal-char"])
+                    continue
+                newname = ns + ext
+                if newname == base:
+                    plan.append([str(r), None, "unchanged"])
+                    continue
+                dst = os.path.join(d, newname)
+                key = dst.lower()
+                if os.path.exists(dst) or key in seen:
+                    plan.append([str(r), None, "exists"])
+                    continue
+                seen[key] = 1
+                plan.append([str(r), os.path.relpath(dst, root).replace(chr(92), "/"), "ok"])
+
+            ok_rows = [p for p in plan if p[2] == "ok"]
+            if dry:
+                return self._send(200, {
+                    "ok": True, "dry": True, "mode": mode,
+                    "total": len(plan), "will_rename": len(ok_rows),
+                    "plan": plan,
+                })
+            done = []
+            for r, newrel, reason in ok_rows:
+                src = _st6.safe_join(root, r)
+                dst = os.path.join(root, newrel.replace("/", os.sep))
+                try:
+                    os.rename(src, dst)
+                    done.append([r, newrel])
+                except Exception as ex:
+                    plan = [[a, b, ("rename-failed: " + repr(ex)[:60]) if (a == r and c == "ok") else c]
+                            for a, b, c in plan]
+            return self._send(200, {
+                "ok": bool(done), "dry": False, "mode": mode,
+                "renamed": len(done), "requested": len(plan),
+                "done": done,
+                "plan": [[a, b, c] for a, b, c in plan],
+            })
 
         if u.path == "/api/config":
             from . import config as _cfg

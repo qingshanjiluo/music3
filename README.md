@@ -7994,3 +7994,40 @@ await p.wait_for_function("()=>typeof applySM==='function' && typeof singerOpen=
 ```
 单独复测 `typeof applySM` 立刻变 `function`，证明代码无恙。**教训：用 evaluate 驱动页面函数，必须先等函数就绪，不能用 URL 变化当就绪信号。**
 
+---
+
+## 曲库批量重命名（四种规则 + 冲突跳过 + 先预览后应用）
+
+曲库整理到一定规模后，「加厂牌前缀 / 删掉『副本』字样 / 清理非法字符」这类机械改名的需求量远超单首 `✎`。
+
+### 后端 `/api/track/rename-batch`（POST）
+| 字段 | 说明 |
+|---|---|
+| `rels` | 选中文件相对路径数组（上限 800） |
+| `mode` | `prefix` 加前缀 / `suffix` 加后缀 / `replace` 把 A 换成 B / `clean` 清非法字符 |
+| `arg1` / `arg2` | prefix/suffix 用 arg1；replace 用 arg1→arg2（arg2 留空=删除匹配）；clean 不用参数 |
+| `dry` | `true` 只回计划不改盘 |
+
+**每首独立判定**，进 `plan` 的第三列：`ok` / `missing` / `unchanged`（规则没改变名字）/ `empty-name` / `illegal-char`（结果仍含 `\/:*?"<>|`）/ `exists`（目标重名，**含同批内互相撞名**，用 `dst.lower()` 去重）/ `rename-failed`。
+`clean` 只做两件事：把 `\/:*?"<>|` 换成空格、把连续空白压成一个、去首尾空格 —— 不碰扩展名。
+
+### 前端
+- 工具栏新增「重命名…」→ `#renmodal`（**body 顶层**，沿用上轮教训：不能放 pane 里）
+- 规则下拉切换时：`replace` 才显示第二个输入框；`clean` 直接隐藏 arg1（无需参数）
+- **强制两步**：`预览` 拉 `dry=1`，把 `旧名 → 新名` 逐条列出来（超 40 条折叠），并单列「— 跳过 —」及其原因；`应用` 按钮**预览前是 disabled**，只有 `will_rename > 0` 才可点
+- 应用时再拉一次 `dry=1` 复核数量 → `confirm` → `dry=0` 真改 → 关弹窗、清选中、刷新目录、提示「已重命名 N 首，跳过 M 首」
+
+### 验收（`D:\音乐\_e2e_ren` 下操作，不碰 5188 首用户曲库）
+```
+初始: [a   多余空格.mp3, 夜曲 副本.mp3, 晴天 副本.mp3]
+① prefix "01-"      → 3 首全部改名，预览「将改名 3 首」
+② replace " 副本"→"" → 「将改名 2 首，跳过 1 首」+ 跳过原因「规则未改变名字」（a   多余空格 不含该串）
+③ clean              → 「将改名 1 首，跳过 2 首」→ a   多余空格.mp3 变 a 多余空格.mp3；clean 模式 arg1 输入框自动隐藏
+冲突用例(API 直测 y.mp3 + y 副本.mp3 做 replace) → plan = [unchanged, exists]，will_rename=0，**两个文件都未改动**
+console 0 错误   CSS 428/428 配平
+```
+截图 `docs/shots/lib_rename_modal.png`。
+
+### 测试坑：我的断言写错了，不是代码错
+冲突用例我原本断言「应有 1 首可改」，实际 `will_rename=0` —— 因为 `y.mp3` 压根不含「 副本」属于 `unchanged`，`y 副本.mp3` 目标重名属于 `exists`，**两首都该跳过**。行为是对的，断言错了。教训：**先想清楚「预期正确行为」再写断言**，否则会把正确实现改坏。
+
