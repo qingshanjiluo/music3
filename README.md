@@ -7726,3 +7726,53 @@ find /data/music -path '*投稿*投稿*' → 0 条
 
 **注**：线上批量下载 `ok=0 / fail=1` 是因 QQ 源 `no url (mid=…)` 取链失败（源端限制），与路径逻辑无关；目录创建在下载之前完成，故路径验证有效。
 
+---
+
+## 选曲质量 + 配置加载健壮性（线上首次真实下载打通）
+
+**背景**：上轮线上批量下载 `ok=0/fail=1`，逐层剥开是**三个独立问题**叠加，表面症状（`qq no url`）指错了方向。
+
+### 1. 选曲质量：演唱会/串烧版压不下去
+日志里的失败项是 `周杰伦, 林俊杰 - 晴天+安静+修炼爱情+最长的电影 (2017周杰伦地表最强演唱会台北站)` —— 它不是取链失败，而是**被排到了第一**：`晴天` 命中歌名 +0.40、`周杰伦` 命中歌手 +0.40、歌手名又在标题里 +0.15，凑到满分；而 `MINUS_WORDS` 只写了「演唱会**版**」，匹配不到「演唱会**台北站**」。
+
+**修法**（`router.score`）：
+- `MINUS_WORDS` 补：`演唱会 / 巡演 / 巡回 / concert / live （带空格防误伤 alive） / 台北站 / 香港站 / 现场 / 场馆 / fan meeting`
+- **串烧拼接检测**：标题用 `+ & 、 /` 连了多首且长度远超歌名 → `-0.35`
+- **超长标题惩罚**：`len(title) > max(14, len(歌名)*3)` → `-0.18`
+
+**验证**（真实三源搜索，`use_cache=False`）：`晴天 周杰伦` / `夜曲 周杰伦` / `海阔天空 Beyond` 三例 **top1 全部为正规单曲**（0.950），演唱会/串烧版已退出前六。`BAD_CASES = 0`。
+
+### 2. 缓存不含打分版本 → 改完打分仍走旧排序
+`cache._key` 只含 `keyword|sources|limit`，改打分后旧缓存照样命中（线上实测：改进已部署，却仍下到演唱会版）。
+
+**修法**：key 追加 `SCORE_VER`（当前 2）。**以后任何打分/排序/过滤逻辑变更，必须递增 `cache.SCORE_VER`**。
+
+### 3. `config.load()` 静默吞异常 → ffmpeg 落到 Windows 路径
+线上 `config.json` 里的中文被 heredoc 编码破坏成非法 JSON（`"bilibili": "鎶曠/B绔?,`），`load()` 的 `except Exception: pass` 让程序**悄悄回退 DEFAULTS**，而 DEFAULTS 的 `ffmpeg` 是 Windows 绝对路径 → 转码 `FileNotFoundError(2)`。这一条把排查带偏了三轮。
+
+**修法**（`config.py`）：
+- JSON 解析失败**打到 stderr**（`[config] 解析 … 失败，已回退内置默认值`），不再静默
+- `ffmpeg/ffprobe` 默认值**跨平台**：Windows 用 WinGet 绝对路径，其他平台用 `ffmpeg`/`ffprobe`（走 PATH）
+- 新增 `MUSIC3_CONFIG` 环境变量，可把配置文件指到数据目录（避免更新代码时被冲掉）
+
+**线上 `config.json` 重写**：用**纯 ASCII + `\uXXXX` 转义**写中文（彻底绕开任何编码层），并把 `qq_quality_order` 改为 `[8, 4, 11, 10, 14]` —— 优先 320k mp3，避免 14 档母带（实测单个 flac 达 **179MB**，小机器带宽/转码都吃不消）。
+
+### 端到端证据（线上，纯 HTTP 查询，不依赖 SSH）
+```
+POST /api/queue {"keywords":["晴天 周杰伦"],"n":1}
+  → [搜索] 晴天 周杰伦 -> 1 首        # 选中正规单曲
+  → [下载中] 周杰伦 - 晴天 [qq]
+  → [OK] 晴天 - 周杰伦 -> /data/music/投稿/QQ音乐/周杰伦 - 晴天.mp3
+  → state=done ok=1 fail=0
+GET /api/stat → {"投稿": 1}
+GET /api/ls   → {"dirs":[{"name":"投稿","count":1}]}
+```
+
+**运维提醒**：本机 SSH 被服务器拒（`Connection closed by … port 22`）时，不必等排障——**HTTP 侧永远是独立通道**：
+```powershell
+curl.exe -s --resolve "music.zzhx.cc.cd:443:47.80.7.231" -b ck.txt "https://music.zzhx.cc.cd/api/job?id=<JID>"
+```
+`--resolve` 必须**内联**写（放进 PowerShell 变量会被拆成单个 token 而报 `option … is unknown`）。
+
+**本地回归**：登录 → 主页 → 7 tab 全渲染 → 筛选/卡片在位 → 三浮层 `display:none` → console 0；本地 `ffmpeg` 仍是 Windows 路径且 `exists=True`（未被跨平台默认影响）。
+

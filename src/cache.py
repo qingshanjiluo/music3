@@ -15,9 +15,15 @@ _TTL = 1800  # 30 分钟
 
 _MEM = {}
 
+# 打分/排序/过滤逻辑变更时递增 —— 让旧缓存自动失效，否则改完打分仍命中旧排序
+# （实证：把演唱会版压下去后线上仍下到演唱会串烧，就是因为缓存还存着旧排序）
+SCORE_VER = 2
+
 
 def _key(keyword, sources, limit):
-    raw = "%s|%s|%d" % (keyword.strip().lower(), ",".join(sorted(sources)), limit)
+    raw = "%s|%s|%d|v%d" % (
+        keyword.strip().lower(), ",".join(sorted(sources)), limit, SCORE_VER
+    )
     return hashlib.md5(raw.encode("utf-8")).hexdigest()[:20]
 
 

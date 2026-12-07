@@ -29,6 +29,9 @@ MINUS_WORDS = (
     "纯享", "live版", "演唱会版", "现场版", "加速版", "慢速版", "降调", "升调",
     "八音盒", "音乐盒", "midi", "AI翻唱", "ai翻唱", "代唱", "和声版",
     "0.8x", "1.2x", "0.9x", "1.1x", "slowed", "sped up",
+    # 演唱会/巡演实录：此前只写了「演唱会版」，匹配不到「演唱会台北站」这类标题
+    "演唱会", "巡演", "巡回", "concert", "live ", " live", "台北站", "香港站",
+    "现场", "场馆", "fan meeting", "fanmeeting",
 )
 
 # 标题里出现这些，说明是「同好二创/搬运」而不是正式曲目
@@ -90,6 +93,16 @@ def score(track, keyword):
     hit2 = _has_word(low, TRIBUTE_WORDS)
     if hit2:
         s -= 0.20
+
+    # 串烧/多曲拼接：标题用 + & 、 / 连了多首（「晴天+安静+修炼爱情…」），
+    # 或者长度远超歌名本身 —— 这类不是正规单曲，批量下载时必须压下去。
+    raw = (track.title or "").lower()
+    if nn:
+        joined = raw.count("+") + raw.count("&") + raw.count("、") + raw.count("/")
+        if joined >= 1 and len(tn) > len(nn) + 10:
+            s -= 0.35
+        elif len(tn) > max(14, len(nn) * 3):
+            s -= 0.18
 
     # 标题里堆了「歌手名」但没有歌名 → 更像是歌单/搬运
     if en and en in tn and nn not in tn:

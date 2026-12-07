@@ -6,7 +6,20 @@ import json
 import os
 
 _HERE = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-CFG_PATH = os.path.join(_HERE, "config.json")
+# MUSIC3_CONFIG 可指向数据目录（如 /data/config.json）—— 避免代码目录更新时把线上配置冲掉
+CFG_PATH = os.environ.get("MUSIC3_CONFIG") or os.path.join(_HERE, "config.json")
+
+# ffmpeg/ffprobe：Windows 用绝对路径（WinGet 安装位），其他平台交给 PATH
+_FFMPEG_DEF = (
+    r"C:\Users\Administrator\AppData\Local\Microsoft\WinGet\Links\ffmpeg.exe"
+    if os.name == "nt"
+    else "ffmpeg"
+)
+_FFPROBE_DEF = (
+    r"C:\Users\Administrator\AppData\Local\Microsoft\WinGet\Links\ffprobe.exe"
+    if os.name == "nt"
+    else "ffprobe"
+)
 
 DEFAULTS = {
     # 与 library.DEFAULT_ROOT 保持同一规则：MUSIC3_ROOT 优先，非 Windows 回退 ~/音乐
@@ -26,8 +39,8 @@ DEFAULTS = {
     "credit_balance": 100,
     "credit_spent": 0,
     "audio_format": "30216/30280/30232/bestaudio",
-    "ffmpeg": r"C:\Users\Administrator\AppData\Local\Microsoft\WinGet\Links\ffmpeg.exe",
-    "ffprobe": r"C:\Users\Administrator\AppData\Local\Microsoft\WinGet\Links\ffprobe.exe",
+    "ffmpeg": _FFMPEG_DEF,
+    "ffprobe": _FFPROBE_DEF,
     "valid_min_sec": 8,
     "valid_max_sec": 1500,
     "valid_min_bytes": 150 * 1024,
@@ -62,8 +75,17 @@ def load(reload=False):
         try:
             with open(CFG_PATH, "r", encoding="utf-8") as f:
                 cfg.update(json.load(f))
-        except Exception:
-            pass
+        except Exception as e:
+            # 静默吞掉的代价：线上 config.json 被 heredoc 编码弄坏成非法 JSON，
+            # ffmpeg 于是回退到 Windows 绝对路径，转码报 FileNotFoundError，
+            # 排查了三轮才定位。这里必须喊出来。
+            import sys as _sys
+
+            print(
+                "[config] 解析 %s 失败，已回退内置默认值: %r" % (CFG_PATH, e),
+                file=_sys.stderr,
+                flush=True,
+            )
     # 环境变量覆盖
     if os.environ.get("MUSIC3_ROOT"):
         cfg["root"] = os.environ["MUSIC3_ROOT"]
