@@ -515,6 +515,22 @@ body._nosplabel .mtspark-lastval{display:none}
 }
 .cop[data-act="del"]:hover{color:var(--bad)}
 .card{position:relative}
+/* ---- 曲库多选 ---- */
+.cardpick{position:absolute;top:6px;left:6px;width:20px;height:20px;border-radius:50%;
+  border:1.5px solid rgba(255,255,255,.92);background:rgba(0,0,0,.32);display:flex;
+  align-items:center;justify-content:center;z-index:3;cursor:pointer;opacity:0;
+  transition:opacity .15s,background .15s,border-color .15s;font-size:11px;color:#fff;
+  line-height:1;-webkit-backdrop-filter:blur(2px);backdrop-filter:blur(2px)}
+.card:hover .cardpick,.card.sel .cardpick{opacity:1}
+.card.sel .cardpick{background:var(--acc);border-color:var(--acc)}
+.card.sel{outline:2px solid var(--acc);outline-offset:-2px}
+.lrow.sel{background:rgba(196,56,31,.07)}
+.lrowpick{width:15px;height:15px;flex:0 0 auto;accent-color:var(--acc);cursor:pointer;margin:0}
+.selbar{display:flex;align-items:center;gap:7px;flex-wrap:wrap;padding:8px 11px;
+  margin:0 0 9px;background:rgba(196,56,31,.055);border:1px solid rgba(196,56,31,.22);
+  border-radius:10px;font-size:12.5px}
+.selbar[hidden]{display:none !important}
+.selcount{font-weight:600;color:var(--acc);margin-right:auto}
 /* 加载骨架：曲库/表格加载时显示，避免空白跳动 */
 .sk{background:linear-gradient(90deg,#eeebe4 25%,#faf9f5 50%,#eeebe4 75%);
   background-size:200% 100%;animation:skSlide 1.2s linear infinite;border-radius:9px}
@@ -1076,6 +1092,18 @@ body._nosplabel .mtspark-lastval{display:none}
   </div>
   <div class="crumbs" id="crumbs" role="navigation" aria-label="目录位置"><span class="n">全部目录</span></div>
   <div class="chips" id="chips"></div>
+  <!-- 多选工具栏：选中 >=1 首时出现 -->
+  <div class="selbar" id="libselbar" hidden>
+    <label class="chk" style="margin-right:2px">
+      <input type="checkbox" id="lselectall"> 全选
+    </label>
+    <button class="ghost sm" id="linvert">反选</button>
+    <button class="ghost sm" id="lnone">清空</button>
+    <span class="selcount" id="lselcount">已选 0 首</span>
+    <button class="ghost sm" id="lselpl">加入播放列表</button>
+    <button class="ghost sm" id="lselfav">加入收藏</button>
+    <button class="danger sm" id="lseldel">批量删除</button>
+  </div>
   <div class="msg" id="bmsg" role="status" aria-live="polite"></div>
   <div class="grid" id="grid"></div>
 </div>
@@ -2995,6 +3023,94 @@ applySM();
 
 /* ---------- 曲库 ---------- */
 let curSub='';
+/* ---------- 曲库多选 ---------- */
+const _libSel = new Set();
+function _libSelSyncDom(){
+  document.querySelectorAll('#grid .card[data-rel], #grid .lrow[data-rel]').forEach(el=>{
+    const on = _libSel.has(el.dataset.rel);
+    el.classList.toggle('sel', on);
+    const pk = el.querySelector('.cardpick, .lrowpick');
+    if(pk){
+      if(pk.tagName === 'INPUT') pk.checked = on;
+      else { pk.textContent = on ? '✓' : ''; pk.setAttribute('aria-checked', on?'true':'false'); }
+    }
+  });
+}
+function _libSelToggle(rel, el, pick){
+  if(_libSel.has(rel)) _libSel.delete(rel); else _libSel.add(rel);
+  const on = _libSel.has(rel);
+  if(el) el.classList.toggle('sel', on);
+  if(pick){
+    if(pick.tagName === 'INPUT') pick.checked = on;
+    else { pick.textContent = on ? '✓' : ''; pick.setAttribute('aria-checked', on?'true':'false'); }
+  }
+  libSelRender();
+}
+function libSelRender(){
+  const n = _libSel.size, total = (window._curList||[]).length;
+  const bar = $('#libselbar'); if(bar) bar.hidden = (n === 0);
+  const c = $('#lselcount'); if(c) c.textContent = '已选 ' + n + ' 首';
+  const all = $('#lselectall'); if(all) all.checked = (total > 0 && n === total);
+}
+function _libSelClear(){ _libSel.clear(); _libSelSyncDom(); libSelRender(); }
+$('#lselectall').onchange = ()=>{
+  const on = $('#lselectall').checked;
+  (window._curList||[]).forEach(t=>{ on ? _libSel.add(t.rel) : _libSel.delete(t.rel); });
+  _libSelSyncDom(); libSelRender();
+};
+$('#linvert').onclick = ()=>{
+  (window._curList||[]).forEach(t=>{
+    _libSel.has(t.rel) ? _libSel.delete(t.rel) : _libSel.add(t.rel);
+  });
+  _libSelSyncDom(); libSelRender();
+};
+$('#lnone').onclick = _libSelClear;
+$('#lselpl').onclick = async ()=>{
+  const rels=[..._libSel]; if(!rels.length) return;
+  let ok=0;
+  for(const rel of rels){
+    try{
+      const r = await (await fetch('/api/playlist?act=add&rel='+encodeURIComponent(rel))).json();
+      if(r && r.ok !== false) ok++;
+    }catch(e){}
+  }
+  setMsg($('#bmsg'), '已加入播放列表 '+ok+'/'+rels.length+' 首', ok===rels.length?'ok':'bad');
+};
+$('#lselfav').onclick = async ()=>{
+  const items = (window._curList||[]).filter(t=>_libSel.has(t.rel))
+    .map(t=>({rel:t.rel, title:t.title||'', artists:t.artists||''}));
+  if(!items.length) return;
+  try{
+    const r = await (await fetch('/api/favs', {method:'POST',
+      headers:{'Content-Type':'application/json'},
+      body: JSON.stringify({act:'import', items})})).json();
+    setMsg($('#bmsg'), r.ok ? ('已加入收藏 '+r.added+' 首（收藏共 '+r.count+'）')
+                            : ('收藏失败: '+(r.error||'')), r.ok?'ok':'bad');
+  }catch(e){ setMsg($('#bmsg'),'收藏失败: '+e,'bad'); }
+};
+$('#lseldel').onclick = async ()=>{
+  const rels=[..._libSel]; if(!rels.length) return;
+  const post = (dry)=> fetch('/api/track/delete', {method:'POST',
+    headers:{'Content-Type':'application/json'},
+    body: JSON.stringify({rels, dry})}).then(r=>r.json());
+  setMsg($('#bmsg'), '正在预览 '+rels.length+' 首…');
+  try{
+    const pre = await post(true);
+    if(!pre.ok || !pre.count){
+      setMsg($('#bmsg'), '没有可删除的文件'
+        + (pre.invalid && pre.invalid.length ? '（无效路径 '+pre.invalid.length+' 条）' : ''), 'bad');
+      return;
+    }
+    const head = pre.removed.slice(0,8).join('\n');
+    const more = pre.removed.length > 8 ? '\n… 共 ' + pre.removed.length + ' 首' : '';
+    if(!confirm('将永久删除 '+pre.count+' 首：\n'+head+more+'\n\n确认删除？')) return;
+    const r = await post(false);
+    const skip = (r.skipped && r.skipped.length) ? ('，跳过 '+r.skipped.length) : '';
+    setMsg($('#bmsg'), r.ok ? ('已删除 '+r.count+' 首'+skip) : ('删除失败'+(r.error||'')), r.ok?'ok':'bad');
+    _libSelClear();
+    openDir(curSub||'');
+  }catch(e){ setMsg($('#bmsg'),'删除失败: '+e,'bad'); }
+};
 async function _loadChipsOnly(){
   const d=await (await fetch('/api/ls')).json();
   $('#chips').innerHTML=(d.dirs||[]).map(x=>
@@ -3053,19 +3169,28 @@ function renderGridBatch(items, sub){
       if(viewMode === 'list'){
         const row = document.createElement('div');
         row.className = 'lrow';
+        row.dataset.rel = t.rel;
         row.innerHTML = `
+          <input type="checkbox" class="lrowpick" aria-label="选择这首歌">
           <div class="lcov" data-rel="${esc(t.rel)}">♪</div>
           <div class="ltxt">
             <div class="lt1">${esc(t.title||t.rel.split(/[\\\\/]/).pop())}</div>
             <div class="lt2">${esc(t.artists||'')}</div>
           </div>
           <div class="lsz">${t.size!==undefined?mb(t.size):''}</div>`;
-        row.onclick = ()=>play(t.rel, t.title, t.artists, items, i);
+        const cb = row.querySelector('.lrowpick');
+        cb.checked = _libSel.has(t.rel);
+        if(cb.checked) row.classList.add('sel');
+        cb.onclick = (ev)=>{ ev.stopPropagation(); _libSelToggle(t.rel, row, cb); };
+        row.onclick = ()=>{ if(_libSel.size){ _libSelToggle(t.rel, row, cb); return; }
+                            play(t.rel, t.title, t.artists, items, i); };
         frag.appendChild(row);
       }else{
         const div = document.createElement('div');
         div.className = 'card';
+        div.dataset.rel = t.rel;
         div.innerHTML = `
+          <div class="cardpick" role="checkbox" aria-label="选择这首歌" aria-checked="false"></div>
           <div class="cardcov" data-rel="${esc(t.rel)}">♪</div>
           <div class="cardbody">
             <div class="cardtitle">${esc(t.title||t.rel.split(/[\\\\/]/).pop())}</div>
@@ -3079,7 +3204,11 @@ function renderGridBatch(items, sub){
           b.onclick = (ev)=>{ ev.stopPropagation();
             b.dataset.act==='del' ? trkDelete(t.rel, t.title) : trkRename(t.rel, t); };
         });
-        div.onclick = ()=>play(t.rel, t.title, t.artists, items, i);
+        const pick = div.querySelector('.cardpick');
+        if(_libSel.has(t.rel)){ div.classList.add('sel'); pick.textContent='✓'; pick.setAttribute('aria-checked','true'); }
+        pick.onclick = (ev)=>{ ev.stopPropagation(); _libSelToggle(t.rel, div, pick); };
+        div.onclick = ()=>{ if(_libSel.size){ _libSelToggle(t.rel, div, pick); return; }
+                            play(t.rel, t.title, t.artists, items, i); };
         frag.appendChild(div);
       }
     }
@@ -3092,6 +3221,7 @@ function renderGridBatch(items, sub){
   };
 
   window.drawMoreBatch();
+  libSelRender();          // 渲染后刷新「已选 N / 全选」状态（total 变了）
 
   if('IntersectionObserver' in window && !window._gridIO){
     window._gridIO = new IntersectionObserver((es)=>{
@@ -3183,7 +3313,7 @@ function renderCrumbs(sub){
   const parts = String(sub).split(/[\\/]+/).filter(Boolean);
   let acc = '';
   const seg = parts.map((p,i)=>{
-    acc = acc ? acc + '\\' + p : p;
+    acc = acc ? acc + '/' + p : p;
     const raw = acc, last = (i === parts.length-1);
     return (i? '<span class="cs">›</span>' : '') +
       (last ? `<b class="cb cur">${esc(p)}</b>`
@@ -3194,6 +3324,7 @@ function renderCrumbs(sub){
 async function openDir(sub, keepScroll){
   const same = (curSub===sub);
   curSub=sub;
+  if(!same) _libSelClear();          // 换目录清空多选，避免跨目录误删
   renderCrumbs(sub);
   _libTotal = 0;
   // 分类片缺失才拉；已有则只地高亮 —— 不再 loadChips(它会重画全表)
@@ -3217,7 +3348,7 @@ async function openDir(sub, keepScroll){
       $('#chips').innerHTML =
         '<span class="chip" data-n="" onclick="openDir(\'\')">⤴ 返回上级</span>' +
         subDirs.map(x=>
-          `<span class="chip" data-n="${esc(sub?sub+'\\'+x.name:x.name)}" onclick="openDir('${esc(sub?sub+'\\'+x.name:x.name)}')">${esc(x.name)} <span class="n">${x.count}</span></span>`).join('');
+          `<span class="chip" data-n="${esc(sub?sub+'/'+x.name:x.name)}" onclick="openDir('${esc(sub?sub+'/'+x.name:x.name)}')">${esc(x.name)} <span class="n">${x.count}</span></span>`).join('');
     }
     _libTotal = items.length;
     if(!items.length){
@@ -7809,6 +7940,41 @@ class Handler(BaseHTTPRequestHandler):
                 return self._send(400, {"error": "items required"})
             merged, added = _favs2.add_many(items)
             return self._send(200, {"ok": True, "added": added, "count": len(merged)})
+
+        # ---- 曲库批量删除（POST：GET 传多路径会撞 URL 长度限制）----
+        if u.path == "/api/track/delete":
+            from . import browse as _br4, stream as _st4
+
+            rels = body.get("rels")
+            if not isinstance(rels, list) or not rels:
+                return self._send(400, {"error": "rels required"})
+            dry = bool(body.get("dry", True))
+            paths = []
+            bad = []
+            for r in rels[:800]:
+                p = _st4.safe_join(library.DEFAULT_ROOT, str(r))
+                if p:
+                    paths.append(p)
+                else:
+                    bad.append(str(r))
+            if not paths:
+                return self._send(400, {"error": "no valid path", "invalid": bad[:20]})
+            removed, skipped = _br4.delete(paths, library.DEFAULT_ROOT, dry=dry)
+            return self._send(
+                200,
+                {
+                    "ok": bool(removed),
+                    "dry": dry,
+                    "count": len(removed),
+                    "requested": len(paths),
+                    "removed": [
+                        os.path.relpath(x, library.DEFAULT_ROOT).replace(chr(92), "/")
+                        for x in removed
+                    ],
+                    "skipped": [[a, b] for a, b in skipped],
+                    "invalid": bad[:20],
+                },
+            )
 
         if u.path == "/api/config":
             from . import config as _cfg

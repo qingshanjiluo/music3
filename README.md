@@ -7868,3 +7868,48 @@ bdest    _归档_封存/SD卡版         （无反斜杠，与所选路径一致
 console  0 错误   CSS 415/415 配平
 ```
 
+---
+
+## 曲库多选批量操作
+
+曲库页此前只能单曲「✎ 改名 / × 删除」，清一批坏文件得点 N 次确认。
+
+### 后端：批量删除端点
+`/api/track/delete`（POST，`{rels:[...], dry:bool}`）—— 为什么不复用 GET 的 `/api/track?act=delete`：
+多路径走 query 会撞 URL 长度上限。单次上限 800 条，逐条过 `stream.safe_join` 防越界，
+越界的进 `invalid` 列表返回；真正删除仍走 `browse.delete(paths, root, dry=…)`，
+所以 `dry=1` 的预览语义与单曲删除**完全一致**。
+
+### 前端：勾选 + 工具栏
+| 位置 | 交互 |
+|---|---|
+| 网格卡片 | 左上角圆形勾选（默认 `opacity:0`，hover 或已选中才显形）；选中 = 红勾 + `outline:2px` |
+| 列表行 | 左侧原生 checkbox |
+| 卡片点击 | **已选 ≥1 首时，点卡片 = 切换选中**（不播放）；未选中时点击照常播放 —— 避免多选过程误触播放 |
+| 工具栏 | `#libselbar` 默认隐藏，选中 ≥1 自动出现：全选 / 反选 / 清空 / **已选 N 首** / 加入播放列表 / 加入收藏 / 批量删除 |
+| 换目录 | `openDir` 检测到目录变化即 `_libSelClear()` —— 防止跨目录选中后被批量误删 |
+
+批量删除走**两段式**：先 `dry=1` 预览拿到 `removed` 列表 → `confirm` 里逐条展示（超 8 条折叠为「共 N 首」）→ 才 `dry=0` 真删。
+
+### 顺带统一路径分隔符
+曲库面包屑（`renderCrumbs` 的 `acc`）与分类片 chips 仍是 `sub+'\\'+x.name`，一并改为 `/`
+（后端 `safe_join` / `norm_sub` 早已兼容两种，改的是显示层一致性）。
+
+### 验收（`docs/shots/lib_multiselect.png`）
+E2E 在 **`D:\音乐\_e2e_tmp` 临时子目录**造 2 个假 mp3 做真实删除，**绝不触碰用户 5188 首曲库**：
+```
+2 卡片 2 勾选 | 初始工具栏隐藏
+单点勾选 → 已选 1 首，工具栏出现
+全选     → 已选 2 首，2 张卡片 .sel
+反选     → 已选 0 首，工具栏隐藏
+再全选   → 2
+批量收藏 → 「已加入收藏 2 首（收藏共 2）」
+批量删除 → 确认框「将永久删除 2 首：_e2e_tmp/…」
+tmp files left: []      ← 文件确认真删净
+console 0 错误   CSS 424/424 配平
+```
+
+### 两个测试坑
+1. **Playwright `check()` 对「刚从 `hidden` 转为可见」的 checkbox 会误判不可见**（`element is not visible` 持续超时），但同一元素 `getBoundingClientRect()` 明明是 13×13。改用 `p.evaluate` 直接置 `checked` 并调 `onchange()`，测的还是同一段业务逻辑。
+2. 假 mp3 没有封面 → `/api/cover` 返回 404 → 被 console 监听当成错误。**无封面曲目 404 属正常**，断言时过滤掉 `404 + Failed to load resource`。
+
