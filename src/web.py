@@ -32,8 +32,8 @@ from urllib.parse import parse_qs, urlparse, quote as _urlquote
 from src import router, library, downloader
 from src.models import norm
 
-HOST = "127.0.0.1"
-PORT = 8420
+HOST = os.environ.get("MUSIC3_HOST", "127.0.0.1")
+PORT = int(os.environ.get("MUSIC3_PORT", "8420"))
 
 # 取链缓存命中计数: 落盘 _cache/pv_hits.json(累计, 重启不归 0), 节流 1s 写盘
 import os as _os
@@ -439,6 +439,8 @@ body._nosplabel .mtspark-lastval{display:none}
 .pcov img{width:100%;height:100%;object-fit:cover}
 /* 音频配MV浮层：与音频同屏，B站嵌入播放器 */
 .mvbox{position:fixed;left:50%;top:50%;transform:translate(-50%,-50%);width:720px;max-width:92vw;height:420px;max-height:88vh;background:#ffffff;border:1px solid var(--line);border-radius:10px;z-index:460;box-shadow:0 12px 40px rgba(0,0,0,.18);display:flex;flex-direction:column}
+/* hidden 属性默认 display:none 优先级低于作者样式 display:flex —— 必须显式复位，否则线上首屏就冒出黑块浮层 */
+.mvbox[hidden]{display:none}
 .mvbox button{position:absolute;top:8px;right:10px;width:30px;height:30px;border-radius:50%;background:rgba(0,0,0,.08);border:0;color:var(--dim);cursor:pointer;font-size:16px;display:flex;align-items:center;justify-content:center}
 .mvbox button:hover{background:rgba(0,0,0,.16);color:var(--fg)}
 .mvbox iframe{flex:1;width:100%;height:100%;border:0;border-radius:10px;background:#000}
@@ -587,10 +589,14 @@ body._nosplabel .mtspark-lastval{display:none}
 .scardops{display:flex;align-items:center;gap:6px;margin-top:6px}
 .sartist{color:var(--acc);cursor:pointer;text-decoration:underline;text-decoration-style:dotted;text-decoration-thickness:0.5px}
 .sartist:hover{color:#c4381f;text-decoration:underline}
+/* hidden 属性默认 display:none 会被作者样式 display:flex/grid 覆盖 —— 全局兜底，
+   否则隐藏态浮层（#mvbox / #singerbox / #bfoldpanel 等）会在首屏直接显示出来 */
+[hidden]{display:none !important}
 /* 歌手主页浮层 */
 .sov{position:fixed;inset:0;background:rgba(46,42,38,.26);z-index:450}
-.sov[hidden]{display:none}
 .singerbox{position:fixed;left:50%;top:50%;transform:translate(-50%,-50%);width:700px;max-width:94vw;max-height:88vh;background:#ffffff;border:1px solid var(--line);border-radius:10px;z-index:470;box-shadow:0 12px 40px rgba(0,0,0,.18);display:flex;flex-direction:column}
+/* 同 .mvbox[hidden]：显式复位，避免隐藏态仍被 display:flex 撑开 */
+.singerbox[hidden]{display:none}
 /* 头部必须 flex:0 0 auto：否则被 .singergroups{flex:1} 压到 0 高，UP主名/计数/全部下载按钮全部不可见 */
 .singerhead{display:flex;align-items:center;justify-content:space-between;padding:12px 14px;border-bottom:1px solid var(--line);gap:10px;flex:0 0 auto}
 .singerhead b{font-size:15px}
@@ -1370,6 +1376,16 @@ body._nosplabel .mtspark-lastval{display:none}
 <script>
 const $=s=>document.querySelector(s), $$=s=>[...document.querySelectorAll(s)];
 const esc=s=>String(s==null?'':s).replace(/[&<>"]/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c]));
+/* 登录态失效统一处理：任何 API 返回 401 就跳登录页（避免半死界面） */
+(function(){
+  const _f=window.fetch;
+  window.fetch=function(){
+    return _f.apply(this, arguments).then(r=>{
+      if(r && r.status===401){ try{ location.replace('/login'); }catch(e){} }
+      return r;
+    });
+  };
+})();
 const scCls=v=>v>=0.8?'hi':v>=0.5?'mid':'lo';
 const srcCls=s=>['qq','netease','bilibili'].includes(s)?s:'';
 const mb=b=>(b/1048576).toFixed(1)+'MB';
@@ -6438,12 +6454,53 @@ class Handler(BaseHTTPRequestHandler):
         self.end_headers()
         self.wfile.write(data)
 
+    # ---------- 管理员认证 ----------
+    def _sid(self):
+        """从 Cookie 取会话 id。"""
+        raw = self.headers.get("Cookie") or ""
+        for part in raw.split(";"):
+            k, _, v = part.strip().partition("=")
+            if k == "m3_sid":
+                return v.strip()
+        return ""
+
+    def _send_auth(self, code, body, ctype="application/json; charset=utf-8", cookie=None):
+        """带 Set-Cookie 的响应。"""
+        if isinstance(body, (dict, list)):
+            body = json.dumps(body, ensure_ascii=False)
+        data = body.encode("utf-8") if isinstance(body, str) else body
+        self.send_response(code)
+        self.send_header("Content-Type", ctype)
+        self.send_header("Content-Length", str(len(data)))
+        if cookie:
+            self.send_header("Set-Cookie", cookie)
+        self.end_headers()
+        self.wfile.write(data)
+
+    def _sess_cookie(self, sid, max_age=7 * 24 * 3600):
+        secure = "; Secure" if (self.headers.get("X-Forwarded-Proto") or "").lower() == "https" else ""
+        if not sid:
+            return "m3_sid=; Path=/; Max-Age=0; HttpOnly; SameSite=Lax" + secure
+        return "m3_sid=%s; Path=/; Max-Age=%d; HttpOnly; SameSite=Lax%s" % (sid, max_age, secure)
+
     def do_GET(self):
         u = urlparse(self.path)
         qs = parse_qs(u.query)
 
         def g(k, d=""):
             return (qs.get(k) or [d])[0]
+
+        # ---- 认证门：admin.json 存在时全站需登录 ----
+        from . import auth as _auth, loginpage as _lp
+
+        if _auth.enabled():
+            sid = self._sid()
+            if u.path == "/login":
+                return self._send(200, _lp.html_page(), "text/html; charset=utf-8")
+            if not _auth.check(sid):
+                if u.path.startswith("/api/"):
+                    return self._send(401, {"error": "unauthorized", "need_login": True})
+                return self._send(200, _lp.html_page(), "text/html; charset=utf-8")
 
         try:
             if u.path in ("/", "/index.html"):
@@ -7682,6 +7739,27 @@ class Handler(BaseHTTPRequestHandler):
             body = json.loads(raw or "{}")
         except Exception:
             return self._send(400, {"error": "bad json"})
+
+        # ---- 认证：登录 / 登出 / 其余端点需会话 ----
+        from . import auth as _auth
+
+        if u.path == "/api/login":
+            email = str(body.get("email") or "").strip()
+            pw = str(body.get("password") or "")
+            if not _auth.enabled():
+                return self._send(200, {"ok": True, "note": "auth disabled"})
+            if _auth.verify(email, pw):
+                sid = _auth.new_session(email)
+                return self._send_auth(200, {"ok": True, "email": email},
+                                       cookie=self._sess_cookie(sid))
+            return self._send(401, {"error": "账号或口令不正确"})
+
+        if u.path == "/api/logout":
+            _auth.drop(self._sid())
+            return self._send_auth(200, {"ok": True}, cookie=self._sess_cookie(""))
+
+        if _auth.enabled() and not _auth.check(self._sid()):
+            return self._send(401, {"error": "unauthorized", "need_login": True})
 
         if u.path == "/api/favs" and body.get("act") == "import":
             from . import favs as _favs2

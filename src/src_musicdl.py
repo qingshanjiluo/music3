@@ -2,12 +2,26 @@
 """musicdl 源适配器：网易云 / QQ / 酷我 / 千千 / 咪咕。"""
 from __future__ import annotations
 
+import os
 import sys
 
-sys.path.insert(0, r"F:\tools\musicdl-master\src")
+# musicdl 源码位置：环境变量 MUSICDL_SRC 优先；其次项目同级 musicdl-master/src（部署布局）；
+# 最后回退旧的本机绝对路径（仅本地开发）。
+_MD = os.environ.get("MUSICDL_SRC", "")
+if not _MD:
+    _here = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+    for _cand in (
+        os.path.join(_here, "musicdl-master", "src"),
+        os.path.join(os.path.dirname(_here), "musicdl-master", "src"),
+        r"F:\tools\musicdl-master\src",
+    ):
+        if os.path.isdir(_cand):
+            _MD = _cand
+            break
+if _MD and os.path.isdir(_MD):
+    sys.path.insert(0, os.path.abspath(_MD))
 
 import logging
-import os
 import threading
 import time
 
