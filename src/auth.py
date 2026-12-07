@@ -37,6 +37,12 @@ def enabled():
     return os.path.isfile(ADMIN_FILE)
 
 
+def admin_email():
+    """已配置的管理员邮箱（未配置返回空串）。"""
+    a = _read_admin()
+    return ((a or {}).get("email") or "").strip()
+
+
 def hash_pw(pw, salt_hex, it=ITER):
     return hashlib.pbkdf2_hmac(
         "sha256", pw.encode("utf-8"), bytes.fromhex(salt_hex), int(it)

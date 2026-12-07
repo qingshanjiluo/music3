@@ -882,6 +882,11 @@ body._nosplabel .mtspark-lastval{display:none}
     <div class="mtitle" id="settitle">设置</div>
     <div class="mver">音质 · 登录 · 赠金</div>
 
+    <div class="setrow" id="acctrow" style="flex-direction:column;align-items:stretch">
+      <span class="k">当前登录 <span class="n" id="acctemail">—</span></span>
+      <div class="h">登录态 7 天滑动续期；退出后需重新输入邮箱与口令（退出按钮在面板底部）。</div>
+    </div>
+
     <div class="creditbox">
       <span style="font-size:20px">◈</span>
       <div style="flex:1">
@@ -923,6 +928,7 @@ body._nosplabel .mtspark-lastval{display:none}
     <div class="mactions">
       <button class="ghost" id="setsave">保存设置</button>
       <button class="ghost" id="setclose2">关闭</button>
+      <button class="danger" id="logoutbtn" title="清除登录态并回到登录页">退出登录</button>
     </div>
     <div class="mnote" id="setmsg" role="status" aria-live="polite">保存即生效，源搜索/下载下次请求携带新配置。</div>
   </div>
@@ -1137,7 +1143,7 @@ body._nosplabel .mtspark-lastval{display:none}
     <label class="chk">每词下载 <input type="number" id="bn" value="1" min="1" max="10" style="width:56px;flex:0 0 auto;padding:6px 8px"> 首</label>
     <label class="chk">并发 <input type="number" id="bw" value="3" min="1" max="8" style="width:52px;flex:0 0 auto;padding:6px 8px"> 线程</label>
     <label class="chk"><input type="checkbox" id="bbili"> 含B站</label>
-    <label class="chk">到 <input type="text" id="bdest" placeholder="目标子目录（留空=按来源分目录）" style="min-width:150px;width:200px;flex:0 0 auto;padding:7px 9px;font-size:12.5px"></label>
+    <label class="chk">到 <input type="text" id="bdest" placeholder="目标子目录（留空=按来源分目录）" style="min-width:150px;width:236px;flex:0 0 auto;padding:7px 9px;font-size:12.5px"></label>
     <button class="ghost sm" id="bfolder" title="从曲库目录中选作为下载目标">选文件夹</button>
     <button id="bstart">开始下载</button>
     <button class="ghost" id="bstop">停止</button>
@@ -6029,7 +6035,7 @@ async function cfgLoad(){
   $('#necookie').value = CFG.netease_cookie || '';
 }
 function setOpen(){ _opener=document.activeElement; document.body.classList.add('ov');
-  $('#setmodal').classList.add('on'); cfgLoad();
+  $('#setmodal').classList.add('on'); cfgLoad(); loadMe();
   const f=$('#setmodal').querySelector('input,button,select'); if(f) setTimeout(()=>f.focus(),30); }
 function setClose(){ document.body.classList.remove('ov'); $('#setmodal').classList.remove('on');
   if(_opener && _opener.focus) _opener.focus(); }
@@ -6059,6 +6065,21 @@ $('#setsave').onclick = async ()=>{
   }catch(e){ setMsg($('#setmsg'),'保存失败: '+e,'bad'); }
 };
 function applyCredits(){ /* 充数达标时高亮 */ }
+/* 当前登录账号 + 退出登录 */
+async function loadMe(){
+  try{
+    const d = await (await fetch('/api/me')).json();
+    const el = $('#acctemail');
+    if(el) el.textContent = d.auth ? (d.email || '（未配置）') : '未启用认证（本地开发模式）';
+    const btn = $('#logoutbtn');
+    if(btn) btn.style.display = d.auth ? '' : 'none';
+  }catch(e){}
+}
+$('#logoutbtn').onclick = async ()=>{
+  const b = $('#logoutbtn'); if(b){ b.disabled = true; b.textContent = '退出中…'; }
+  try{ await fetch('/api/logout', {method:'POST'}); }catch(e){}
+  location.replace('/login');
+};
 document.addEventListener('keydown', e=>{
   if(e.key==='Escape' && $('#setmodal').classList.contains('on')) setClose();
 });
@@ -6222,42 +6243,49 @@ $('#bclear').onclick=()=>{
 function _focusKw(){ const e=$('#bkws'); if(e){ e.focus(); e.scrollIntoView({block:'center'}); } }
 /* ---------- 批量下载文件夹选择 ---------- */
 let bfoldSub='';
+/* 统一用 `/` 表示层级：跨平台一致（后端 library.norm_sub 会按平台分隔符归一），
+   也避免 Windows 上显示 `投稿\周杰伦` 后再传到 Linux 造成理解混乱 */
+function _foldPath(sub){ return (sub||'').replace(/\\/g,'/').replace(/^\/+|\/+$/g,''); }
+function _foldLabel(sub){ return sub ? _foldPath(sub) : '全部目录（留空 = 按来源分目录）'; }
 $('#bfolder').onclick=bfolderOpen;
 async function bfolderOpen(){
   const box=$('#bfoldpanel'); if(!box)return;
   bfoldSub='';
-  $('#bfoldsel').textContent='未选择';
+  const sel=$('#bfoldsel'); if(sel) sel.textContent='当前：'+_foldLabel('');
   box.hidden=false;
   await bfolderLoad('');
 }
 async function bfolderLoad(sub){
-  bfoldSub=sub;
+  bfoldSub=_foldPath(sub);
+  const selNow=$('#bfoldsel'); if(selNow) selNow.textContent='当前：'+_foldLabel(bfoldSub);
   try{
-    const d=await (await fetch('/api/ls?sub='+encodeURIComponent(sub))).json();
+    const d=await (await fetch('/api/ls?sub='+encodeURIComponent(bfoldSub))).json();
     const crumbs=$('#bfoldcrumbs');
     const list=$('#bfoldlist');
-    const pathParts = sub ? sub.split(/[\\/]/).filter(Boolean) : [];
+    const pathParts = bfoldSub ? bfoldSub.split('/').filter(Boolean) : [];
     crumbs.innerHTML = pathParts.map((p,i)=>{
-      const pref = pathParts.slice(0,i+1).join('\\');
+      const pref = pathParts.slice(0,i+1).join('/');
       return `<span class="cb" onclick="bfolderLoad('${esc(pref)}')">${esc(p)}</span>${i<pathParts.length-1?' › ':''}`;
     }).join('') || '全部目录';
     const dirs = d.dirs||[];
-    if(sub){
+    if(bfoldSub){
       list.innerHTML = `<div class="folditem" onclick="bfolderLoad('')">⤴ 返回上级</div>` +
         dirs.map(x=>
-          `<div class="folditem" onclick="bfolderLoad('${esc(sub?'\\'+x.name:x.name)}')">📁 ${esc(x.name)} <span class="n">${x.count} 首</span></div>`).join('');
+          `<div class="folditem" onclick="bfolderLoad('${esc(bfoldSub+'/'+x.name)}')">📁 ${esc(x.name)} <span class="n">${x.count} 首</span></div>`).join('');
     }else{
       list.innerHTML = dirs.map(x=>
         `<div class="folditem" onclick="bfolderLoad('${esc(x.name)}')">📁 ${esc(x.name)} <span class="n">${x.count} 首</span></div>`).join('');
     }
+    if(!dirs.length && !bfoldSub){
+      list.innerHTML = '<div class="folditem" style="cursor:default;color:var(--dim)">曲库还没有子目录 —— 先下载几首，会按来源自动建目录</div>';
+    }
   }catch(e){ $('#bfoldlist').innerHTML='加载失败: '+e; }
 }
 function bfolderPick(){
-  if(!bfoldSub && bfoldSub!==''){ setMsg($('#msg'),'请先选择一个文件夹','bad'); return; }
   $('#bdest').value = bfoldSub;
   $('#bdest').dispatchEvent(new Event('input'));
   bfolderClose();
-  setMsg($('#msg'),'下载目标：'+(bfoldSub||'按来源分目录'),'ok');
+  setMsg($('#msg'),'下载目标：'+(bfoldSub ? bfoldSub : '按来源分目录（QQ音乐/网易云/B站）'),'ok');
 }
 function bfolderClose(){
   $('#bfoldpanel').hidden=true;
@@ -7536,6 +7564,19 @@ class Handler(BaseHTTPRequestHandler):
                 return self._send(
                     200,
                     {"items": covercache.history_list(int(g("limit", "100")))},
+                )
+
+            # ---- 当前登录账号 ----
+            if u.path == "/api/me":
+                from . import auth as _auth3
+
+                return self._send(
+                    200,
+                    {
+                        "email": _auth3.admin_email(),
+                        "auth": _auth3.enabled(),
+                        "sessions": _auth3.sessions_count(),
+                    },
                 )
 
             # ---- 封面缓存管理 ----
