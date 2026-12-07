@@ -7640,3 +7640,44 @@ R257 `#mtallfoldstat` 折叠记忆切 IIFE 展开态段切展开态 + 折叠态�
 
 **E2E**（`F:\tools\music3`，mock `/api/upvideos` + 拦截 `act=playlist`）：分组 `['今天','本周','本月','更早']`、卡片 5、`5 个视频 · 4 个时段`、`headVisible=true(headH=46)`、`sovShown=true`、`dlMVByBvid`/`mvPreview` 绑定正确、确认框“5 个视频”、playlist 请求 `bvids` 5 条且 `sub=投稿\B站`（全绿）；CSS 413/413 配平、console 0。截图 `docs/shots/up_collection.png`。
 
+---
+
+## 线上部署 · music.zzhx.cc.cd
+
+**架构**：DNSHE（zzhx.cc.cd，组2 密钥）→ A 记录 `music` → 47.80.7.231（阿里云首尔 2C2G）→ nginx 443 → `127.0.0.1:8421` → Docker 容器 `music3`（python:3.11-slim + ffmpeg + requests + musicdl==2.13.6，代码以 `-v /opt/music3/app:/app` 挂载，改代码只需 `docker restart music3`）。
+
+| 项 | 值 |
+|---|---|
+| 站点 | https://music.zzhx.cc.cd （http 自动 301） |
+| 进程 | `docker ps --filter name=music3`；`docker logs -f music3`；`docker restart music3` |
+| 目录 | `/opt/music3/app`（代码，含 `config.json` / `admin.json`）· `/opt/music3/data/music`（曲库）· `/opt/music3/data/cache` |
+| 端口 | 容器内 0.0.0.0:8421 → 宿主 127.0.0.1:8421（不对公网） |
+| 管理员 | `python -m src.auth setuser <邮箱> <口令>` 生成 `admin.json`（600），登录态 7 天滑动续期 |
+| 证书 | acme.sh webroot `/var/www/acme`，LE ECC，`/etc/nginx/ssl/music.zzhx.cc.cd.{crt,key}`，cron 自动续签 |
+| nginx | `/etc/nginx/conf.d/music.conf`（**不声明 default_server**，`ssl_session_cache shared:MusTLS:10m` 唯一名） |
+
+**认证模型**（`src/auth.py` + `src/loginpage.py`）：启动时若项目根存在 `admin.json` 则全站需登录——`/` 返回独立登录页（米白+朱红，与主站同色系），`/api/*` 未登录一律 `401 {"need_login":true}`，前端 fetch 包装器捕获 401 自动跳 `/login`；口令 PBKDF2-HMAC-SHA256（240k 轮 + 16B salt），会话 `m3_sid`（HttpOnly + SameSite=Lax，HTTPS 下加 Secure），内存表 + 滑动续期。`admin.json` 不存在 = 本地开发模式（不拦任何请求）。
+
+**坑（本轮实证）**：
+1. **`[hidden]` 被 `display:flex` 覆盖**：`.mvbox` / `.singerbox` 写了 `display:flex`，其优先级高于 HTML `hidden` 属性默认的 `display:none`，于是**线上首屏直接冒出 720×420 黑块浮层（iframe 黑底）**。修法：全局 `[hidden]{display:none !important}` 兜底 + 各浮层补 `[hidden]` 规则。
+2. **nginx 配置混入 CRLF 会静默失效**：PowerShell here-string / `echo` 传文件到 Linux 会带 `\r`，`location` 行尾多一个 `\r` 就使 nginx 认为块没开始，报 `"proxy_pass" directive is not allowed here`。可靠做法：`scp` 传原文件 + 服务器端 `python3 -c` 二进制替换 `b'\r'` 后写盘，再 `nginx -t`。
+3. **ACME 校验路径必须先于证书签发生效**：若 `/.well-known/acme-challenge/` 没走 webroot 而是被 catch-all 代理到后端，LE 会收到登录页 HTML（3235 字节）并报 `Error reading HTTP response body: reader size limit exceeded`。顺序必须是：先加 challenge location → reload → 验证该路径返回 404 → 再 `acme.sh --issue`。
+4. **服务器 Python 3.6.8 跑不了本项目**（`from __future__ import annotations` 需 3.7+，dnf 也没有 python39 包）→ 用 Docker 承载运行时，宿主机不装 Python。
+5. **`src_musicdl.py` 原为硬编码 `F:\tools\musicdl-master\src`** → 改为 `MUSICDL_SRC` 环境变量优先、同级/上级 `musicdl-master/src` 次之、旧绝对路径兜底；部署镜像直接 `pip install musicdl==2.13.6`。
+6. **端口账本更新**（多站共存）：22 sshd · 80/443 nginx · 111 rpcbind · 3000 node · 8000 fcd-server · 8090 docker-proxy · 8788 guzhen · 8790 workerd · **8421 music3**。选新端口前先 `ss -tlnp`。
+
+**验收**（`docs/shots/deploy_login.png` / `deploy_home.png`）：
+- HTTP 层：`/` 未登录 → 登录页 200；`/api/stat` 未登录 → 401；错误口令 → 401；正确口令 → `{"ok":true}` + `Set-Cookie: m3_sid=...; HttpOnly; Secure`；带 cookie → 主页 200 + `api/stat` 200；`/api/logout` 后 → 401。**8/8**
+- 真实浏览器（Playwright `channel=chrome`，`--host-resolver-rules` 绕 fake-ip）：`https:` → 登录页（表单齐全）→ 填表提交 → 主页 `<title>music3 · 三源音乐</title>` → `api/stat` 200 → **console 0 错误**。
+- 证书：LE ECC 签发成功，ARI 自动续期窗口 2027-02。
+
+## 启动中心（本地桌面入口）
+
+**问题**：桌面「启动中心.lnk」原本指向 `aesthetic-prism` 而不是 music3；music3 只有 `启动器.bat`，且 `.bat` 依赖 PATH 里的 `python`（Windows Store 别名会弹商店、PATH 缺失则报错）。
+
+**修法**：
+1. `launcher.py` 新增菜单项 **`o) 打开线上站点`**（`https://music.zzhx.cc.cd`，同时把地址复制到剪贴板），菜单「服务」组变为 `1/2/3/4/o`。
+2. `启动器.bat` 重写为**全 ASCII**（cmd 按 ANSI 码页解析 .bat，中文会炸）+ **python 探测链**（`where python` 过滤 `WindowsApps` → 依次回退 `%LOCALAPPDATA%\Programs\Python\Python313/312/311/310` → `C:\Python313/312`），找不到就明确报错并 `pause`（绝不闪退）。
+3. 新建桌面 **`music3 启动中心.lnk`**：Target=`pythonw?` 否 → `python.exe`，Args=`-X utf8 launcher.py`，WorkDir=`F:\tools\music3`，Icon=`music3.ico`。
+**验收**：双击 lnk → 4 秒内 `launcher.py` 进程存活（菜单正常渲染，含 `o) 打开线上站点`）。
+

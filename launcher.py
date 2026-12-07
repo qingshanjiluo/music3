@@ -290,6 +290,30 @@ def act_open_web():
     print(ok("  已在浏览器打开 ") + acc(BASE))
 
 
+ONLINE_URL = "https://music.zzhx.cc.cd"
+
+
+def act_online():
+    """打开线上站点（公网 HTTPS，用管理员邮箱 + 口令登录）。"""
+    title("打开线上站点")
+    print("  " + bold("线上地址") + "  " + acc(ONLINE_URL))
+    print("  " + dim("管理员账号 = 部署时 setuser 的邮箱；登录态保留 7 天"))
+    print()
+    try:
+        _open_url(ONLINE_URL)
+        print(ok("  已在浏览器打开线上站点"))
+    except Exception as e:
+        print(bad("  打开失败: %r" % (e,)))
+        print("  手动复制：" + acc(ONLINE_URL))
+    if os.name == "nt":
+        try:
+            _copy_clip(ONLINE_URL)
+            print(dim("  地址已复制到剪贴板"))
+        except Exception:
+            pass
+    ask("  回车返回 > ")
+
+
 def act_stop():
     title("停止 Web 服务")
     if not port_up():
@@ -825,6 +849,7 @@ MENU = [
     ("7", "批量补全（歌词/封面）", act_fill),
     ("8", "库健康检查", act_health),
     ("9", "维护守护", act_maintain),
+    ("o", "打开线上站点", act_online),
     ("e", "导出歌单/索引", act_export),
     ("d", "打开目录", act_open_dir),
     ("l", "运行日志", act_log),
@@ -869,7 +894,7 @@ def main():
         pass
 
     GROUPS = [
-        ("服务", ["1", "2", "3", "4"]),
+        ("服务", ["1", "2", "3", "4", "o"]),
         ("设置", ["5", "c"]),
         ("干活", ["6", "7", "8", "9"]),
         ("工具", ["e", "d", "l", "h", "a"]),

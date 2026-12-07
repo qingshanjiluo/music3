@@ -47,3 +47,7 @@ _*.py
 
 _m*.txt
 _m*.py
+
+# ---- 管理员凭据（口令哈希，禁止入库）----
+admin.json
+admin.json.tmp
