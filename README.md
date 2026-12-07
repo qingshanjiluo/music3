@@ -7776,3 +7776,58 @@ curl.exe -s --resolve "music.zzhx.cc.cd:443:47.80.7.231" -b ck.txt "https://musi
 
 **本地回归**：登录 → 主页 → 7 tab 全渲染 → 筛选/卡片在位 → 三浮层 `display:none` → console 0；本地 `ffmpeg` 仍是 Windows 路径且 `exists=True`（未被跨平台默认影响）。
 
+---
+
+## 网易云可用性加固 + 打分体系 v2→v6
+
+### 一、`probe_duration` 故障不能把整个源判死
+`src_netease.get_url` 的三条取链路径（官方 outer / haitangw 镜像 / toubiec 镜像）最后都要过 `_ok_dur` 的时长校验。而 `_ok_dur` 的原实现是：
+
+```python
+d = probe_duration(url)          # 下载前 6MB 给 ffprobe 量时长
+if d and abs(d - expect_sec) <= tol: return url
+return None                      # ← probe 返回 0 就当「不可用」，逐个否决
+```
+
+于是 `ffprobe` 不可用（上一轮那个坏掉的 config）、或 CDN 返回 `application/octet-stream` 时，**三条路径全被否决 → `get_url` 整体返回 None → 整个网易云源判死**。一个验证工具的故障，升级成了数据源故障。
+
+**两处修**：
+1. `probe_duration` 的 Content-Type 门从 `startswith("audio")` 放宽到 `audio / octet-stream / binary / 空`（很多 CDN 就这么回）
+2. `_ok_dur` 改为**探不出时长 ≠ 不可用**：
+   - 探出且不符（30s 试听）→ 换下一个源（原意保留）
+   - 探不出 → 用体积兜底：`expect_sec >= 60 且 size < 1.5MB` 才判可疑，否则**接受并标 `/noprobe`**
+
+**行为验证**（monkeypatch 强制 `probe_duration` 恒返回 0）：
+```
+[1] 真实 probe          -> lossless/FLAC 无损
+[2] probe 恒 0          -> 仍返回直链，quality 标记 lossless/FLAC 无损/noprobe   ✔ 不再判死
+[3] probe 恒 30（不符） -> None                                                  ✔ 试听仍被拒
+```
+
+### 二、打分体系三级收紧（每次递增 `cache.SCORE_VER`）
+
+| 版本 | 问题（实测） | 修法 |
+|---|---|---|
+| v3 | `RyaVocal - 晴天 (原唱 周杰伦)` 选中并下载成功 —— 是**翻唱**，因标题只标「原唱」不含「翻唱」 | `MINUS_WORDS` 补 `原唱 / 翻自 / 原曲`；`artist` 与指定歌手**完全不沾边** → `-0.15` |
+| v4 | 只 netease 时 `布拉格广场 \| 蔡依林, 周杰伦` **0.441 排第一**，而 `晴天 \| Jay` 0.392 在后 —— 歌手命中 +0.40 竟压过了歌名 | **歌名硬门槛**：歌名相似度 `ratio < 0.6` 时 `-0.30`（`布拉格广场`→0.147 直接被 min_score 过滤）；串烧改按 `+ 、 ／ /` 直接 `-0.30`（`&` 不计，它常表示合作歌手） |
+| v5 | 只 netease 时选中 `周杰伦-夜曲 (DJ苏天伦版)` —— `MINUS_WORDS` 只有 `dj版`，匹配不到 `(DJ苏天伦版)` | 补 `dj / 抖音 / 快手 / 车载 / 慢摇 / 土嗨 / 喊麦` |
+| v6 | DJ 版罚了 0.25 仍排第一（0.421）：`elif any(c in an for c in en)` 太宽松 —— `苏天伦` 靠一个 **「伦」** 字拿到 `+0.08`，反而绕过了不符惩罚 | 收紧为**占比 ≥ max(2, 50%)** 才给 `+0.08`，否则走 `-0.15` → DJ 版降到 0.196 |
+
+**验证**（真实三源，`use_cache=False`，5 组用例 `BAD_CASES = 0`）：
+```
+晴天 周杰伦 [qq,netease]  1) 0.950 周杰伦 - 晴天        （演唱会版 0.450 退到第4）
+夜曲 周杰伦 [qq,netease]  1) 0.950 周杰伦 - 夜曲        （「夜曲 + 窃爱」0.850→0.550）
+海阔天空 Beyond [qq]      1) 0.950 BEYOND - 海阔天空    （现场版 0.420）
+晴天 周杰伦 [netease]     1) 0.392 晴天 | Jay           （「布拉格广场」被过滤）
+夜曲 周杰伦 [netease]     1) 0.392 夜曲 | 提米FM        （DJ 版 0.666→0.196）
+```
+
+**端到端（线上）**：
+```
+qq+netease → [OK] 晴天 - 周杰伦      -> 投稿/QQ音乐/周杰伦 - 晴天.mp3    8.4MB
+仅 netease → [OK] 夜曲 - 提米FM      -> 投稿/网易云/提米FM - 夜曲.mp3     9.6MB
+```
+（后者在 v5 时选中的是 DJ 版，v6 已避开）
+
+**纪律**：任何改 `router.score` 的负向规则/排序逻辑，**必须同步递增 `cache.SCORE_VER`**；否则旧缓存继续吐出旧排序，实测会误判成「改动没生效」并多花一轮排查。
+

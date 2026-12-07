@@ -185,7 +185,14 @@ def probe_duration(url, timeout=20, max_bytes=6 * 1024 * 1024):
     try:
         r = _S.get(url, timeout=timeout, stream=True, allow_redirects=True)
         ct = (r.headers.get("Content-Type") or "").lower()
-        if not ct.startswith("audio"):
+        # 有些 CDN 给 application/octet-stream —— 只认 audio/* 会让 probe 全线返回 0，
+        # 进而让 _ok_dur 否决所有镜像（实测 outer 链就是这种，probe=0.0）
+        if not (
+            ct.startswith("audio")
+            or "octet-stream" in ct
+            or "binary" in ct
+            or ct == ""
+        ):
             r.close()
             return 0.0
         fd, tmp = tempfile.mkstemp(suffix=".mp3")
@@ -259,20 +266,30 @@ def get_url(sid, timeout=20, expect_sec=None):
     if not sid:
         return None, None, None
 
-    def _ok_dur(url, ext, tag):
-        """时长匹配才接受。没给 expect_sec 就接受。"""
+    def _ok_dur(url, ext, tag, size_hint=0):
+        """时长匹配才接受。没给 expect_sec 就接受。
+
+        关键：**探不出时长 ≠ 不可用**。以前 probe 返回 0 就 return None，
+        于是 ffprobe 不可用（或 CDN 给 octet-stream）时所有镜像被逐个否决，
+        get_url 整体返回 None —— 一个验证工具的故障把整个源判死。
+        现在探不出时用体积兜底：像 30s 试听的才丢，其余标记 /noprobe 接受。
+        """
         if not expect_sec or expect_sec <= 0:
             return url, ext, tag
         d = probe_duration(url, timeout=timeout)
         if d and abs(d - expect_sec) <= max(15, expect_sec * 0.15):
             return url, ext, tag
-        return None
+        if d:
+            return None  # 探出来了但时长不符（版权曲 30s 试听等）→ 换下一个源
+        if size_hint and expect_sec >= 60 and size_hint < 1500 * 1024:
+            return None  # 体积明显像试听
+        return url, ext, (tag or "") + "/noprobe"
 
     # ① 官方 outer url（非版权曲直出完整，版权曲只给 30s 试听）
     u = "%s?id=%s.mp3" % (_OUTER, sid)
-    ok, ext, _ = _probe(u, timeout=timeout)
+    ok, ext, size = _probe(u, timeout=timeout)
     if ok:
-        got = _ok_dur(u, ext, "outer")
+        got = _ok_dur(u, ext, "outer", size_hint=size)
         if got:
             return got
 

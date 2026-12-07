@@ -32,6 +32,10 @@ MINUS_WORDS = (
     # 演唱会/巡演实录：此前只写了「演唱会版」，匹配不到「演唱会台北站」这类标题
     "演唱会", "巡演", "巡回", "concert", "live ", " live", "台北站", "香港站",
     "现场", "场馆", "fan meeting", "fanmeeting",
+    # 「(原唱 XXX)」= 别人翻唱并标注原作者，不是原曲本身
+    "原唱", "翻自", "原曲",
+    # DJ/短视频改版：只写 "dj版" 匹配不到 "(DJ苏天伦版)"、"dj抖音版" 这类
+    "dj", "抖音", "快手", "车载", "慢摇", "土嗨", "喊麦",
 )
 
 # 标题里出现这些，说明是「同好二创/搬运」而不是正式曲目
@@ -72,14 +76,26 @@ def score(track, keyword):
         s += 0.40
     else:
         hit = sum(1 for ch in set(nn) if ch in tn)
-        s += 0.40 * (hit / max(1, len(set(nn))))
+        ratio = hit / max(1, len(set(nn)))
+        s += 0.40 * ratio
+        if ratio < 0.6:
+            # 歌名基本不沾边 → 歌手再对也不是用户要找的歌。
+            # 实证：搜「晴天 周杰伦」被「布拉格广场 | 蔡依林, 周杰伦」抢到 0.441 排第一，
+            # 只因歌手命中 +0.40；歌名必须是有否决权的主键。
+            s -= 0.30
 
     # --- 歌手匹配（强加权，压翻唱） ---
     if en and an:
         if an == en or en in an or an in en:
             s += 0.40
-        elif any(c in an for c in en if c.isalnum()):
+        elif sum(1 for c in set(en) if c in an) >= max(2, len(set(en)) * 0.5):
+            # 至少一半字符命中才算「部分匹配」—— 原实现只要命中任意一字就给分，
+            # 「苏天伦」靠一个「伦」字拿到 +0.08，反而绕过了下面的不符惩罚
             s += 0.08
+        else:
+            # 关键词明确指定了歌手，结果 artist 却完全不沾边 → 几乎是翻唱/他人版本
+            # （实测 netease 无版权曲会返回「RyaVocal - 晴天 (原唱 周杰伦)」这种）
+            s -= 0.15
     if en and en in tn:
         s += 0.15
 
@@ -94,13 +110,13 @@ def score(track, keyword):
     if hit2:
         s -= 0.20
 
-    # 串烧/多曲拼接：标题用 + & 、 / 连了多首（「晴天+安静+修炼爱情…」），
-    # 或者长度远超歌名本身 —— 这类不是正规单曲，批量下载时必须压下去。
+    # 串烧/多曲拼接：标题用 + 、 / 连了多首（「晴天+安静+修炼爱情…」「夜曲 + 窃爱」）。
+    # & 不参与计数 —— 它常表示合作歌手（「A & B」），不是拼歌。
     raw = (track.title or "").lower()
     if nn:
-        joined = raw.count("+") + raw.count("&") + raw.count("、") + raw.count("/")
-        if joined >= 1 and len(tn) > len(nn) + 10:
-            s -= 0.35
+        joined = raw.count("+") + raw.count("、") + raw.count("／") + raw.count("/")
+        if joined >= 1:
+            s -= 0.30
         elif len(tn) > max(14, len(nn) * 3):
             s -= 0.18
 
