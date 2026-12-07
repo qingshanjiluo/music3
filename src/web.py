@@ -8046,7 +8046,12 @@ class Handler(BaseHTTPRequestHandler):
             rels = body.get("rels")
             if not isinstance(rels, list) or not rels:
                 return self._send(400, {"error": "rels required"})
-            dest_rel = library.norm_sub(body.get("dest"))
+            _raw_dest = str(body.get("dest") or "").strip()
+            dest_rel = library.norm_sub(_raw_dest)
+            # norm_sub 会把含 `..` 的非法路径静默归一成空串 —— 那会退化成"移到曲库根"，
+            # 语义错得离谱（实测 ../../etc 返回 200 并把文件搬到根）。这里显式拦掉。
+            if _raw_dest and not dest_rel:
+                return self._send(400, {"error": "invalid dest", "dest": _raw_dest})
             root = os.path.abspath(library.DEFAULT_ROOT)
             dest_full = os.path.abspath(os.path.join(root, dest_rel)) if dest_rel else root
             if not (dest_full == root or dest_full.startswith(root + os.sep)):
