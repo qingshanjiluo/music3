@@ -270,6 +270,9 @@ def search_up_videos(mid, keyword, limit=20, log=None, retries=3):
                     "duration": _dur_parse(it.get("duration")),
                     "cover": (it.get("pic") or "").replace("//", "https://"),
                     "page_url": "https://www.bilibili.com/video/%s" % (it.get("bvid") or ""),
+                    # 发布时间戳（秒），供前端按「今天/本周/本月/更早」分组
+                    "created": int(it.get("created") or 0),
+                    "play": int(it.get("play") or 0),
                 })
                 if len(out) >= limit:
                     break
@@ -290,6 +293,8 @@ def search_up_videos(mid, keyword, limit=20, log=None, retries=3):
                 "duration": t.duration_s,
                 "cover": t.cover_url,
                 "page_url": t.page_url,
+                "created": 0,
+                "play": 0,
             })
             if len(out) >= limit:
                 break

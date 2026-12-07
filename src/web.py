@@ -438,7 +438,7 @@ body._nosplabel .mtspark-lastval{display:none}
 }
 .pcov img{width:100%;height:100%;object-fit:cover}
 /* 音频配MV浮层：与音频同屏，B站嵌入播放器 */
-.mvbox{position:fixed;left:50%;top:50%;transform:translate(-50%,-50%);width:720px;max-width:92vw;height:420px;max-height:88vh;background:#ffffff;border:1px solid var(--line);border-radius:10px;z-index:46;box-shadow:0 12px 40px rgba(0,0,0,.18);display:flex;flex-direction:column}
+.mvbox{position:fixed;left:50%;top:50%;transform:translate(-50%,-50%);width:720px;max-width:92vw;height:420px;max-height:88vh;background:#ffffff;border:1px solid var(--line);border-radius:10px;z-index:460;box-shadow:0 12px 40px rgba(0,0,0,.18);display:flex;flex-direction:column}
 .mvbox button{position:absolute;top:8px;right:10px;width:30px;height:30px;border-radius:50%;background:rgba(0,0,0,.08);border:0;color:var(--dim);cursor:pointer;font-size:16px;display:flex;align-items:center;justify-content:center}
 .mvbox button:hover{background:rgba(0,0,0,.16);color:var(--fg)}
 .mvbox iframe{flex:1;width:100%;height:100%;border:0;border-radius:10px;background:#000}
@@ -588,11 +588,26 @@ body._nosplabel .mtspark-lastval{display:none}
 .sartist{color:var(--acc);cursor:pointer;text-decoration:underline;text-decoration-style:dotted;text-decoration-thickness:0.5px}
 .sartist:hover{color:#c4381f;text-decoration:underline}
 /* 歌手主页浮层 */
-.singerbox{position:fixed;left:50%;top:50%;transform:translate(-50%,-50%);width:700px;max-width:94vw;max-height:88vh;background:#ffffff;border:1px solid var(--line);border-radius:10px;z-index:47;box-shadow:0 12px 40px rgba(0,0,0,.18);display:flex;flex-direction:column}
-.singerhead{display:flex;align-items:center;justify-content:space-between;padding:10px 14px;border-bottom:1px solid var(--line)}
+.sov{position:fixed;inset:0;background:rgba(46,42,38,.26);z-index:450}
+.sov[hidden]{display:none}
+.singerbox{position:fixed;left:50%;top:50%;transform:translate(-50%,-50%);width:700px;max-width:94vw;max-height:88vh;background:#ffffff;border:1px solid var(--line);border-radius:10px;z-index:470;box-shadow:0 12px 40px rgba(0,0,0,.18);display:flex;flex-direction:column}
+/* 头部必须 flex:0 0 auto：否则被 .singergroups{flex:1} 压到 0 高，UP主名/计数/全部下载按钮全部不可见 */
+.singerhead{display:flex;align-items:center;justify-content:space-between;padding:12px 14px;border-bottom:1px solid var(--line);gap:10px;flex:0 0 auto}
 .singerhead b{font-size:15px}
-.singergroups{flex:1;overflow:auto;padding:8px 14px}
-@media (max-width:760px){.singerbox{width:92vw;height:82vh}}
+.sacts{display:flex;gap:6px;margin-left:auto;flex:0 0 auto}
+.singergroups{flex:1;overflow:auto;padding:8px 14px;min-height:0}
+/* UP 主视频网格（合集） */
+.upvids{display:grid;grid-template-columns:repeat(auto-fill,minmax(170px,1fr));gap:10px;margin:4px 0 10px}
+.upvid{background:var(--panel);border:1px solid transparent;border-radius:9px;overflow:hidden;display:flex;flex-direction:column}
+.upvid:hover{border-color:var(--fg)}
+.upvidcov{aspect-ratio:16/9;background:#f4f2ec;display:flex;align-items:center;justify-content:center;overflow:hidden;flex:0 0 auto}
+.upvidcov img{width:100%;height:100%;object-fit:cover}
+.upvidcov .scovph{font-size:22px;color:var(--dim);opacity:.5}
+.upvidbody{padding:7px 8px 8px;display:flex;flex-direction:column;gap:4px;min-width:0}
+.upvidtitle{font-size:11.5px;font-weight:600;line-height:1.35;display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;overflow:hidden}
+.upvidmeta{font-size:10.5px;color:var(--dim)}
+.upvidops{display:flex;align-items:center;gap:5px;margin-top:2px}
+@media (max-width:760px){.singerbox{width:92vw;height:82vh}.upvids{grid-template-columns:repeat(auto-fill,minmax(140px,1fr))}}
 /* 通用搜索筛选行（分数/来源/排序） */
 #sfilter{gap:8px}
 #sscore,#ssort{font-size:12px;padding:5px 8px;border:1px solid var(--line);border-radius:7px;background:var(--panel);color:var(--fg)}
@@ -1291,12 +1306,15 @@ body._nosplabel .mtspark-lastval{display:none}
   <button class="ghost sm" onclick="mvClose()" title="关闭MV" aria-label="关闭MV">✕</button>
   <iframe id="mvframe" src="" allow="autoplay; encrypted-media; picture-in-picture" allowfullscreen></iframe>
 </div>
+<!-- 浮层遮罩（歌手/UP主主页 & MV 共用，点击空白关闭） -->
+<div class="sov" id="sov" hidden onclick="sovClose()"></div>
 <!-- 歌手主页浮层：点歌曲卡片/专辑卡片的歌手名打开，该歌手全部歌曲按专辑分组 -->
 <div class="singerbox" id="singerbox" hidden>
-  <button class="ghost sm" onclick="singerClose()" title="关闭" aria-label="关闭">✕</button>
   <div class="singerhead">
     <b id="singername">歌手</b>
     <span class="n" id="singercount">0 首 · 0 张专辑</span>
+    <span class="sacts" id="singeracts"></span>
+    <button class="ghost sm" onclick="singerClose()" title="关闭" aria-label="关闭">✕</button>
   </div>
   <div class="singergroups" id="singergroups"></div>
 </div>
@@ -2259,43 +2277,108 @@ async function doSearchUpuser(q){
   setMsg($('#msg'),'UP主「'+q+'」'+items.length+' 位（B站）');
 }
 /* UP 主主页：该 UP 主视频列表（x/space/arc/search 或 search_type=video 退路） */
+/* UP 主主页：该 UP 主视频列表（x/space/arc/search 或 search_type=video 退路），按发布时间分组 */
+let _upVideos=[];
+function _upGroupLabel(ts){
+  if(!ts) return '未标时间';
+  const d=new Date(ts*1000), now=new Date();
+  const days=Math.floor((now-d)/86400000);
+  if(days<=0) return '今天';
+  if(days<7) return '本周';
+  if(days<31) return '本月';
+  return '更早';
+}
 async function upOpen(mid, name){
-  const box=$('#singerbox'); const groups=$('#singergroups'); const nameEl=$('#singername'); const cntEl=$('#singercount');
+  const box=$('#singerbox'); const groups=$('#singergroups'); const nameEl=$('#singername'); const cntEl=$('#singercount'); const acts=$('#singeracts');
   if(!box||!groups)return;
   nameEl.textContent=name||'UP 主';
+  if(acts) acts.innerHTML='';
   box.hidden=false;
+  sovShow();
   groups.innerHTML='<div class="scard"><div class="scardbody"><div class="scardtitle">加载中…</div></div></div>';
   setMsg($('#msg'),'加载'+name+'的视频…');
+  _upVideos=[];
   try{
-    const d=await (await fetch(`/api/upvideos?mid=${encodeURIComponent(mid)}&kw=${encodeURIComponent('')}&limit=30`)).json();
+    const d=await (await fetch(`/api/upvideos?mid=${encodeURIComponent(mid)}&kw=${encodeURIComponent('')}&limit=50`)).json();
     const items=d.items||[];
+    _upVideos=items;
     if(!items.length){
-      groups.innerHTML='<div class="scard"><div class="scardbody"><div class="scardtitle">暂无视频</div></div></div>';
-      cntEl.textContent='0 首';
+      groups.innerHTML='<div class="scard"><div class="scardbody"><div class="scardtitle">暂无视频</div><div class="scardmeta">B站空间接口可能被风控（-101/-799），稍后重试</div></div></div>';
+      cntEl.textContent='0 个视频';
       return;
     }
+    /* 按发布时间分组（今天/本周/本月/更早/未标时间），保持 pubdate 倒序 */
+    const order=['今天','本周','本月','更早','未标时间'];
+    const gmap=new Map();
+    items.forEach(t=>{ const g=_upGroupLabel(t.created); if(!gmap.has(g)) gmap.set(g,[]); gmap.get(g).push(t); });
     let html='';
-    items.forEach((t,i)=>{
-      const cov=t.cover?`<div class="acov"><img src="${esc(t.cover)}" loading="lazy" alt=""></div>`:`<div class="acov acovph">◆</div>`;
-      const dur=fmtDur(t.duration);
-      html+=`<div class="scard">
-        <div class="scov">${cov}</div>
-        <div class="scardbody">
-          <div class="scardtitle">${esc(t.title)}</div>
-          <div class="scardsub">${dur}</div>
-          <div class="scardmeta">${esc(t.author||'UP主')}</div>
-          <div class="scardops">
-            <a class="ghost sm" href="${esc(t.page_url||'#')}" target="_blank" rel="noopener" title="打开B站页面">⛶</a>
+    order.forEach(g=>{
+      const arr=gmap.get(g); if(!arr||!arr.length) return;
+      html+=`<div class="sgrp"><div class="sgrphead"><span class="salbum">${g}</span><span class="n">${arr.length} 个</span></div><div class="upvids">`;
+      arr.forEach(t=>{
+        const cov=t.cover?`<img src="${esc(t.cover)}" loading="lazy" alt="">`:`<div class="scovph">◆</div>`;
+        const play=t.play?` · ${fmtNum(t.play)} 播放`:'';
+        html+=`<div class="upvid">
+          <div class="upvidcov">${cov}</div>
+          <div class="upvidbody">
+            <div class="upvidtitle" title="${esc(t.title)}">${esc(t.title)}</div>
+            <div class="upvidmeta">${fmtDur(t.duration)}${play}</div>
+            <div class="upvidops">
+              <button class="ghost sm" onclick="dlMVByBvid('${esc(t.bvid||'').replace(/'/g,"\\'")}','${esc(t.title||'').replace(/'/g,"\\'")}','${esc(t.author||'').replace(/'/g,"\\'")}')" title="下载该视频为 MV">下载</button>
+              <a class="ghost sm" href="${esc(t.page_url||'#')}" target="_blank" rel="noopener" title="打开B站页面">B站</a>
+              <button class="ghost sm" onclick="mvPreview('${esc(t.bvid||'').replace(/'/g,"\\'")}')" title="在线预览">预览</button>
+            </div>
           </div>
-        </div>
-      </div>`;
+        </div>`;
+      });
+      html+='</div></div>';
     });
     groups.innerHTML=html;
-    cntEl.textContent=items.length+' 个视频';
+    cntEl.textContent=items.length+' 个视频 · '+gmap.size+' 个时段';
+    if(acts) acts.innerHTML=`<button class="ghost sm" onclick="upDlAll()" title="把该 UP 主全部视频下载为 MV">全部下载MV</button>`;
   }catch(e){setMsg($('#msg'),'加载失败: '+e,'bad');}
 }
+/* UP 主合集：把当前 UP 主全部视频批量下载为 MV（后端 act=playlist 一次提交） */
+async function upDlAll(){
+  const bvids=(_upVideos||[]).map(t=>t.bvid).filter(Boolean);
+  if(!bvids.length){ setMsg($('#msg'),'没有可下载的视频','bad'); return; }
+  if(!confirm('下载该 UP 主 '+bvids.length+' 个视频为 MV（存 投稿\\B站）？')) return;
+  setMsg($('#msg'),'启动合集下载 '+bvids.length+' 个视频 …');
+  try{
+    const u=new URL('/api/mv',location.origin);
+    u.searchParams.set('act','playlist');
+    u.searchParams.set('bvids', bvids.join(','));
+    u.searchParams.set('sub','投稿\\B站');
+    const d=await (await fetch(u)).json();
+    if(d.error){ setMsg($('#msg'),'错误: '+d.error,'bad'); return; }
+    setTab('q');
+    if(typeof subscribe==='function') subscribe(d.job_id, d.total||bvids.length);
+    setMsg($('#msg'),'合集下载已启动：'+(d.total||bvids.length)+' 个视频，进度见「批量」页');
+  }catch(e){ setMsg($('#msg'),'失败: '+e,'bad'); }
+}
+/* UP 主视频在线预览：复用 MV 浮层 */
+async function mvPreview(bvid){
+  if(!bvid) return;
+  curMvBvid=bvid;
+  const box=$('#mvbox'), f=$('#mvframe');
+  if(!box||!f) return;
+  f.src='https://player.bilibili.com/player.html?bvid='+encodeURIComponent(bvid)+'&autoplay=1&high_quality=1';
+  box.hidden=false;
+}
+/* 数字缩写（万）：歌单播放数 / UP主粉丝数 / UP主视频播放数共用 */
+function fmtNum(n){return n>=10000?(Math.round(n/10000))+'万':String(n);}
+/* 浮层遮罩控制：歌手/UP主主页打开时压暗背景，点击空白关闭 */
+function sovShow(){ const s=$('#sov'); if(s) s.hidden=false; }
+function sovHide(){ const s=$('#sov'); if(s) s.hidden=true; }
+function sovClose(){ singerClose(); const m=$('#mvbox'); if(m&&!m.hidden) mvClose(); }
 /* 关闭歌手/UP主主页浮层 */
-function singerClose(){ const box=$('#singerbox'); if(box) box.hidden=true; }
+function singerClose(){ const box=$('#singerbox'); if(box) box.hidden=true; sovHide(); }
+/* Esc 关闭歌手/UP主主页浮层（键盘可达性） */
+document.addEventListener('keydown', e=>{
+  if(e.key!=='Escape') return;
+  const sb=$('#singerbox');
+  if(sb && !sb.hidden) singerClose();
+});
 function upOpenClose(){ singerClose(); }
 /* 歌手卡片渲染：按专辑分组（无专辑名的归「单曲/未收录」），卡片内每首一行（试听/下载/收藏） */
 function renderArtistCards(q, rows){
@@ -2336,12 +2419,14 @@ function renderArtistCards(q, rows){
 }
 /* 歌手主页：点歌手名打开，该歌手全部歌曲按专辑分组，每首可试听/下载/收藏 */
 function singerOpen(artistName){
-  const box=$('#singerbox'); const groups=$('#singergroups'); const nameEl=$('#singername'); const cntEl=$('#singercount');
+  const box=$('#singerbox'); const groups=$('#singergroups'); const nameEl=$('#singername'); const cntEl=$('#singercount'); const acts=$('#singeracts');
   if(!box||!groups)return;
+  if(acts) acts.innerHTML='';   /* 歌手主页无「全部下载MV」，避免与 UP 主主页串味 */
   const rows=_sfull.filter(t=>{
     const a=t.artists||''; return a===artistName || a.includes(artistName) || artistName.includes(a);
   });
   nameEl.textContent=artistName;
+  sovShow();
   const byAlbum=new Map();
   rows.forEach(t=>{ const g=t.album||'单曲 / 未收录'; if(!byAlbum.has(g)) byAlbum.set(g,[]); byAlbum.get(g).push(t); });
   let html='';
@@ -2804,20 +2889,25 @@ function _resetSFilter(){
   $$('#ssrc .schip').forEach(b=>{ const on=b.dataset.src==='qq'||b.dataset.src==='netease'||b.dataset.src==='bilibili'; b.classList.toggle('on',on); });
   if($('#scount')) $('#scount').textContent='';
 }
-async function dlMV(i){
-  const t=last[i]; if(!t)return;
-  setMsg($('#msg'),'启动 MV 下载: '+t.title+' …');
+/* 通用单视频下载（不依赖 last 索引）：UP主视频卡片 / 搜索结果 MV 共用 */
+async function dlMVByBvid(bvid, title, author, sub){
+  if(!bvid){ setMsg($('#msg'),'缺少 bvid','bad'); return; }
+  setMsg($('#msg'),'启动 MV 下载: '+(title||bvid)+' …');
   try{
     const u=new URL('/api/mv',location.origin);
-    u.searchParams.set('act','download'); u.searchParams.set('bvid',t.bvid);
-    u.searchParams.set('title',t.title); u.searchParams.set('artists',t.artists||'');
-    u.searchParams.set('sub','投稿\\B站');
+    u.searchParams.set('act','download'); u.searchParams.set('bvid',bvid);
+    u.searchParams.set('title',title||bvid); u.searchParams.set('artists',author||'');
+    u.searchParams.set('sub', sub||'投稿\\B站');
     const d=await (await fetch(u)).json();
     if(d.error){setMsg($('#msg'),'错误: '+d.error,'bad');return;}
     setMsg($('#msg'),'MV 下载已启动，进度在「批量」页任务卡');
     setTab('q');
     if(typeof subscribe==='function') subscribe(d.job_id, 1);   // 复用批量页 SSE 卡片
   }catch(e){setMsg($('#msg'),'失败: '+e,'bad');}
+}
+async function dlMV(i){
+  const t=last[i]; if(!t)return;
+  return dlMVByBvid(t.bvid, t.title, t.artists||'');
 }
 async function dlOne(i){
   const q=$('#q').value.trim(); if(!q||!last[i])return;
@@ -6215,12 +6305,13 @@ function subscribe(jid, total, keywords){
     const js=$j('js-'+jid); if(js) js.textContent=d.state==='done'?'完成':(d.state||'');
     const jp=$j('jp-'+jid); if(jp) jp.style.width='100%';
     $('#bstop').disabled=true;
-    if(es){ es.close(); es=null; jobMap.delete(jid); }
+    /* es 是 const，不能赋 null —— 只 close + 从 jobMap 摘除 */
+    es.close(); jobMap.delete(jid);
     loadStat();
   });
   es.onerror=()=>{
     const js=$j('js-'+jid); if(js) js.textContent='连接断开';
-    if(es){ es.close(); es=null; jobMap.delete(jid); }
+    es.close(); jobMap.delete(jid);
   };
 }
 function jobRetry(jid){

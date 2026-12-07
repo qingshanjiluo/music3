@@ -7622,3 +7622,21 @@ R257 `#mtallfoldstat` 折叠记忆切 IIFE 展开态段切展开态 + 折叠态�
 
 **E2E**：`批量页输入关键词 → 开始下载 → jcard 出现（标题/徽章“运行中”）→ 点重试（参数回填）→ 点移除（卡片消失、bstop 禁用）`（全绿）；CSS 398/398 配平、console 0。
 
+---
+
+## UP主合集 · 时间分组 / 单视频下载 / 一键全下
+
+**完善性（功能新增）**：UP 主主页浮层从「只有打开B站链接」升级为**可下载的合集视图**：
+- **时间分组**：视频按 `created` 分为 今天 / 本周 / 本月 / 更早 / 未标时间，恒定 pubdate 倒序；组头显示数量。
+- **单视频操作**：每卡片「下载」（`dlMVByBvid` → `/api/mv?act=download`，存 投稿\B站）/「B站」（新窗口）/「预览」（`mvPreview` → B站嵌入播放器浮层）。
+- **一键全下**：头部「全部下载MV」把当前列表 bvids 一次提交 `/api/mv?act=playlist`（复用既有批量 job），进度落到「批量」页任务卡。
+- **遮罩与关闭**：新增全屏遮罩 `.sov`（z-index 450），点空白 / `Esc` / ✕ 三路关闭；歌手主页与 UP 主主页共用同一浮层，`singerOpen` 会清空 `#singeracts` 避免串味。
+
+**坑**：
+1. **`#singerhead` 被压扁**：`.singergroups{flex:1}` 在 `max-height:88vh` 下把 header shrink 到 0 高，UP主名/计数/全部下载按钮全部不可见 —— header 必须 `flex:0 0 auto`，groups 加 `min-height:0`。
+2. **浮层层级被页面 tab 条压盖**：原 z-index 45/46/47 低于页面顶部 tab 条，浮层较高时头部被切掉上半截；提高到 **`.sov`450 / `.mvbox`460 / `.singerbox`470**（高于 lightbox 400）后正常。
+3. **两处上轮遗留缺陷**：① `fmtNum` 函数定义在上一轮替换 `doSearchUpuser` 时被连带删除（只剩 3 处调用 → `ReferenceError: fmtNum is not defined`，被 try/catch 吞掉表现为“加载中”卡死）；② `subscribe` 里 `const es` 被赋 `es=null` → `Assignment to constant variable`，改为只 `es.close(); jobMap.delete(jid)`。
+4. **服务启动约需 4~9 秒**（构造 391KB PAGE + 预热各源模块）：`Get-NetTCPConnection` 报端口 UP 可能只是旧进程残留 socket，**探活必须用 `requests(trust_env=False)` 打 `/api/stat` 并轮询**，否则 Playwright `goto` 会 `ERR_CONNECTION_REFUSED` 误判为代码故障。
+
+**E2E**（`F:\tools\music3`，mock `/api/upvideos` + 拦截 `act=playlist`）：分组 `['今天','本周','本月','更早']`、卡片 5、`5 个视频 · 4 个时段`、`headVisible=true(headH=46)`、`sovShown=true`、`dlMVByBvid`/`mvPreview` 绑定正确、确认框“5 个视频”、playlist 请求 `bvids` 5 条且 `sub=投稿\B站`（全绿）；CSS 413/413 配平、console 0。截图 `docs/shots/up_collection.png`。
+
