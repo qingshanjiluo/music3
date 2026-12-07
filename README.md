@@ -7960,3 +7960,37 @@ console 0 错误   CSS 424/424
 修法：`/api/track/move` 里显式判断 `_raw_dest 非空 但 norm_sub 结果为空` → **400 invalid dest**。
 另注：`/etc/passwd` 这类以 `/` 开头的会被 `norm_sub` 剥掉前导斜杠变成库内相对路径 `etc/passwd`（**不会逃出库根**，安全上没问题，但会把文件搬进一个奇怪目录）。**验证越界必须用临时文件，不要拿用户的真实曲目试** —— 我这次就用真曲目试了 `/etc/passwd`，把《晴天》搬进了 `etc/passwd/`，事后已搬回原目录并清空该目录。
 
+---
+
+## 歌手主页：专辑名可点，直达专辑搜索
+
+歌手主页（`#singerbox`）把该歌手的曲目按专辑分组，但专辑名 `span.salbum` 只是纯文本 —— 看到一张不认识的专辑无从深入。
+
+### 改动
+| 项 | 内容 |
+|---|---|
+| 可点判定 | `album !== '单曲 / 未收录'` 才可点。「单曲 / 未收录」是**兜底伪专辑名**（无专辑信息的散曲聚合），点它没有意义，保持纯文本 |
+| 视觉 | `.salbum.clickable` 圆角 + hover/focus 底色 + 尾部常显 `搜专辑 ›` 提示（`opacity:.55`，hover 升到 1）。**常显而非 hover-only**：触屏没有 hover，纯 hover 提示在手机上等于不存在 |
+| 无障碍 | `role="link"` + `tabindex="0"` + `Enter`/`Space` 触发（原先只有鼠标能点） |
+| 跳转逻辑 | `singerAlbumSearch(album, artist)`：关浮层 → `sovHide()` → `setTab('s')` → 置 `searchMode='album'` 并 `applySM()` → `#q = 专辑名` → `doSearch()` → 滚到顶 |
+| 兜底 | 若点的是伪专辑（理论上不可点，防历史 DOM 残留），退化成 `searchMode='song'` + 搜该歌手名 |
+
+### 验收（真三源搜索）
+```
+歌曲搜索「晴天 周杰伦」→ 27 条命中，专辑集合 [叶惠美, 单曲 / 未收录, 晴天, …]
+singerOpen('周杰伦') → 4 个分组 / 6 首 / 4 张专辑
+  .salbum.clickable = 3   .salbum 纯文本 = 1（正是「单曲 / 未收录」）
+点第一张「叶惠美」→ 浮层关闭 ✓  模式=album ✓  输入框=叶惠美 ✓  当前 tab=s ✓
+  → 结果 7 张专辑卡片，提示「专辑「叶惠美」7 张（netease/qq 源）」
+console 0 错误   CSS 428/428 配平
+```
+截图 `docs/shots/singer_album_click.png`（歌手页分组头）、`singer_album_result.png`（跳转后的专辑卡片）。
+
+### 测试坑（又是"看起来像代码挂"的假警报）
+`p.evaluate("()=>{applySM();…}")` 报 **`ReferenceError: applySM is not defined`**，一度以为是脚本被 IIFE 包住。实际原因：**登录后 `/` 是重新加载的页面，`wait_for_function(路径不含 login)` 只保证 URL 变了，主页面 `<script>` 可能还在解析执行**，此时 `function applySM` 尚未挂上。
+修法：evaluate 任何页面函数前，先
+```js
+await p.wait_for_function("()=>typeof applySM==='function' && typeof singerOpen==='function'")
+```
+单独复测 `typeof applySM` 立刻变 `function`，证明代码无恙。**教训：用 evaluate 驱动页面函数，必须先等函数就绪，不能用 URL 变化当就绪信号。**
+

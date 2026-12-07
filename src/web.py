@@ -573,6 +573,10 @@ body._nosplabel .mtspark-lastval{display:none}
 .sgrp{background:var(--panel);border:1px solid var(--line);border-radius:10px;overflow:hidden}
 .sgrphead{display:flex;align-items:center;justify-content:space-between;gap:8px;padding:9px 12px;border-bottom:1px solid var(--line);background:rgba(196,56,31,.05)}
 .salbum{font-size:13px;font-weight:700;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.salbum.clickable{cursor:pointer;display:inline-flex;align-items:center;gap:6px;border-radius:6px;padding:1px 5px;margin-left:-5px;transition:background .15s,color .15s}
+.salbum.clickable:hover,.salbum.clickable:focus-visible{background:rgba(196,56,31,.09);color:var(--acc);outline:none}
+.salbum.clickable .albgo{font-size:11px;font-weight:500;color:var(--dim);opacity:.55;transition:opacity .15s}
+.salbum.clickable:hover .albgo,.salbum.clickable:focus-visible .albgo{opacity:1;color:var(--acc)}
 .slist{display:flex;flex-direction:column}
 .scrow{display:flex;align-items:center;gap:7px;padding:7px 12px;border-bottom:1px solid rgba(226,221,211,.5)}
 .scrow:last-child{border-bottom:none}
@@ -2488,7 +2492,15 @@ function singerOpen(artistName){
   rows.forEach(t=>{ const g=t.album||'单曲 / 未收录'; if(!byAlbum.has(g)) byAlbum.set(g,[]); byAlbum.get(g).push(t); });
   let html='';
   byAlbum.forEach((items,g)=>{
-    html+=`<div class="sgrp"><div class="sgrphead"><span class="salbum">${esc(g)}</span><span class="n">${items.length} 首</span></div><div class="slist">`;
+    const _real = (g !== '单曲 / 未收录');
+    const _gJs = esc(g).replace(/'/g,"\\'");
+    const _aJs = esc(artistName).replace(/'/g,"\\'");
+    const _head = _real
+      ? `<span class="salbum clickable" role="link" tabindex="0" title="搜这张专辑的在线版本"
+              onclick="singerAlbumSearch('${_gJs}','${_aJs}')"
+              onkeydown="if(event.key==='Enter'||event.key===' '){event.preventDefault();singerAlbumSearch('${_gJs}','${_aJs}');}">${esc(g)}<span class="albgo">搜专辑 ›</span></span>`
+      : `<span class="salbum">${esc(g)}</span>`;
+    html+=`<div class="sgrp"><div class="sgrphead">${_head}<span class="n">${items.length} 首</span></div><div class="slist">`;
     items.forEach((t,i)=>{
       const sc=(t.score===null||t.score===undefined)?'':`<span class="sc ${scCls(t.score)}">${Number(t.score).toFixed(2)}</span>`;
       html+=`<div class="scrow">
@@ -2507,6 +2519,25 @@ function singerOpen(artistName){
   box.hidden=false;
 }
 function singerClose(){ const box=$('#singerbox'); if(box) box.hidden=true; }
+/* 歌手主页 → 点专辑名跳到「专辑」模式搜该专辑（找不到就退回歌名模式搜这位歌手） */
+async function singerAlbumSearch(album, artist){
+  singerClose(); sovHide();
+  setTab('s');
+  const pseudo = !album || album === '单曲 / 未收录';
+  if(pseudo){
+    searchMode = 'song';
+    applySM();
+    const q = (artist||'').trim();
+    if(!q) return;
+    $('#q').value = q;
+  }else{
+    searchMode = 'album';
+    applySM();
+    $('#q').value = album;
+  }
+  try{ await doSearch(); }catch(e){ setMsg($('#msg'),'搜索失败: '+e,'bad'); }
+  window.scrollTo({top:0, behavior:'smooth'});
+}
 /* 歌手主页内歌曲按 rel 调用预听/收藏/下载（按 rel 从 last/_sfull 找索引） */
 function findIdxByRel(rel){ return last.findIndex(t=> (t.rel||'')===rel ); }
 function previewOneByRel(rel){ const i=findIdxByRel(rel); if(i>=0) previewOne(i); }
