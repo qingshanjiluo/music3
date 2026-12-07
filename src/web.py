@@ -2358,13 +2358,13 @@ async function upOpen(mid, name){
 async function upDlAll(){
   const bvids=(_upVideos||[]).map(t=>t.bvid).filter(Boolean);
   if(!bvids.length){ setMsg($('#msg'),'没有可下载的视频','bad'); return; }
-  if(!confirm('下载该 UP 主 '+bvids.length+' 个视频为 MV（存 投稿\\B站）？')) return;
+  if(!confirm('下载该 UP 主 '+bvids.length+' 个视频为 MV（存 投稿/B站）？')) return;
   setMsg($('#msg'),'启动合集下载 '+bvids.length+' 个视频 …');
   try{
     const u=new URL('/api/mv',location.origin);
     u.searchParams.set('act','playlist');
     u.searchParams.set('bvids', bvids.join(','));
-    u.searchParams.set('sub','投稿\\B站');
+    u.searchParams.set('sub','投稿/B站');
     const d=await (await fetch(u)).json();
     if(d.error){ setMsg($('#msg'),'错误: '+d.error,'bad'); return; }
     setTab('q');
@@ -2913,7 +2913,7 @@ async function dlMVByBvid(bvid, title, author, sub){
     const u=new URL('/api/mv',location.origin);
     u.searchParams.set('act','download'); u.searchParams.set('bvid',bvid);
     u.searchParams.set('title',title||bvid); u.searchParams.set('artists',author||'');
-    u.searchParams.set('sub', sub||'投稿\\B站');
+    u.searchParams.set('sub', sub||'投稿/B站');
     const d=await (await fetch(u)).json();
     if(d.error){setMsg($('#msg'),'错误: '+d.error,'bad');return;}
     setMsg($('#msg'),'MV 下载已启动，进度在「批量」页任务卡');
@@ -7113,7 +7113,7 @@ class Handler(BaseHTTPRequestHandler):
                     return self._send(200, {"ok": True, "title": ptitle, "count": len(payload),
                                             "items": payload})
                 # act=download：逐曲交给搜索打分下载（异步 job）
-                sub = g("sub") or "投稿\\QQ音乐"
+                sub = _lib.norm_sub(g("sub") or "投稿/QQ音乐")
                 dest = os.path.join(_lib.DEFAULT_ROOT, sub)
                 os.makedirs(dest, exist_ok=True)
                 sources = "qq,netease,bilibili"
@@ -7401,7 +7401,7 @@ class Handler(BaseHTTPRequestHandler):
                     bvid = g("bvid", "")
                     if not bvid:
                         return self._send(400, {"error": "missing bvid"})
-                    sub = g("sub") or "投稿\\B站"
+                    sub = library.norm_sub(g("sub") or "投稿/B站")
                     dest = os.path.join(library.DEFAULT_ROOT, sub)
                     tr = Track(
                         source="bilibili", track_id=bvid,
@@ -7418,7 +7418,7 @@ class Handler(BaseHTTPRequestHandler):
                     bvids = [x.strip() for x in g("bvids", "").split(",") if x.strip()]
                     if not bvids:
                         return self._send(400, {"error": "missing bvids"})
-                    sub = g("sub") or "投稿\\B站"
+                    sub = library.norm_sub(g("sub") or "投稿/B站")
                     dest = os.path.join(library.DEFAULT_ROOT, sub)
                     jid = _jobs2.create("mv-batch", total=len(bvids),
                                       meta={"n": len(bvids)})
@@ -7794,13 +7794,13 @@ class Handler(BaseHTTPRequestHandler):
             bili = bool(body.get("bili", False))
             force = bool(body.get("force", False))
             retries = int(body.get("retries", 2))
-            dest = str(body.get("dest") or "").strip().replace("/", os.sep)
+            dest = library.norm_sub(body.get("dest"))
             root = library.DEFAULT_ROOT
+            # dest 是「目标子目录」而非 root：校验留在库内后作为 dest_sub 传给 queue，
+            # 否则 queue 内部再拼 dest_dir(source) 会得到 投稿/B站/投稿/B站 嵌套目录。
             if dest:
                 cand = os.path.abspath(os.path.join(library.DEFAULT_ROOT, dest))
-                if cand.startswith(os.path.abspath(library.DEFAULT_ROOT) + os.sep):
-                    root = cand
-                else:
+                if not cand.startswith(os.path.abspath(library.DEFAULT_ROOT) + os.sep):
                     return self._send(400, {"error": "dest outside library"})
             sources = body.get("sources") or (["qq", "netease", "bilibili"] if bili else ["qq", "netease"])
 
@@ -7823,6 +7823,7 @@ class Handler(BaseHTTPRequestHandler):
                         force=force,
                         job_id=jid,
                         root=root,
+                        dest_sub=dest,
                     )
                     jobs.log(
                         jid,

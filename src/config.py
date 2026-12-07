@@ -9,7 +9,9 @@ _HERE = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 CFG_PATH = os.path.join(_HERE, "config.json")
 
 DEFAULTS = {
-    "root": r"D:\音乐",
+    # 与 library.DEFAULT_ROOT 保持同一规则：MUSIC3_ROOT 优先，非 Windows 回退 ~/音乐
+    "root": os.environ.get("MUSIC3_ROOT")
+    or (r"D:\音乐" if os.name == "nt" else os.path.join(os.path.expanduser("~"), "音乐")),
     "sources": ["qq", "netease", "bilibili"],
     "search_size": 15,
     "min_score": 0.15,
@@ -31,12 +33,12 @@ DEFAULTS = {
     "valid_min_bytes": 150 * 1024,
     "cache_dir": os.path.join(_HERE, "_cache"),
     "src_subdir": {
-        "bilibili": r"投稿\B站",
-        "netease": r"投稿\网易云",
-        "qq": r"投稿\QQ音乐",
-        "kuwo": r"投稿\酷我",
-        "qianqian": r"投稿\千千",
-        "migu": r"投稿\咪咕",
+        "bilibili": os.path.join("投稿", "B站"),
+        "netease": os.path.join("投稿", "网易云"),
+        "qq": os.path.join("投稿", "QQ音乐"),
+        "kuwo": os.path.join("投稿", "酷我"),
+        "qianqian": os.path.join("投稿", "千千"),
+        "migu": os.path.join("投稿", "咪咕"),
     },
     "src_weight": {
         "qq": 1.00,

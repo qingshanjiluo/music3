@@ -18,6 +18,13 @@ def _state_path(root):
     return os.path.join(root, STATE_NAME)
 
 
+def _dest_fixed(root, sub):
+    """固定落盘目录：dest_sub 覆盖「按来源分目录」，避免 root 与来源子目录双重拼接。"""
+    d = os.path.join(root, sub)
+    os.makedirs(d, exist_ok=True)
+    return d
+
+
 def load_state(root=library.DEFAULT_ROOT):
     p = _state_path(root)
     if os.path.exists(p):
@@ -51,6 +58,7 @@ def run(
     gap=1.5,
     job_id=None,
     resume=True,
+    dest_sub=None,
 ):
     """批量搜索+下载。返回统计 dict。
 
@@ -60,6 +68,9 @@ def run(
     retries : 单曲失败重试次数
     job_id  : 传入则把进度同步推到任务中心（SSE 消费）
     resume  : 落盘任务清单，进程中断后可用 resume_queue() 续跑
+    dest_sub: 指定落盘子目录（相对 root）；留空则按来源自动分目录。
+              注意：这是「覆盖来源子目录」，不是替换 root —— 避免 root 与
+              dest_dir(source) 双重拼接产生 `投稿/B站/投稿/B站` 嵌套。
     """
     sources = sources or (["qq", "netease", "bilibili"] if bili else ["qq", "netease"])
     st = load_state(root)
@@ -175,7 +186,7 @@ def run(
         with lock:
             if key in idx and not force:
                 return ("skip", t, idx[key])
-        d = library.dest_dir(t.source, root)
+        d = library.dest_dir(t.source, root) if not dest_sub else _dest_fixed(root, dest_sub)
         say("[下载中] %s - %s [%s]" % (t.artists or "?", t.title, t.source))
         last = ""
         for attempt in range(retries + 1):

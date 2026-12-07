@@ -8,7 +8,12 @@ import re
 
 from .models import norm, safe_name
 
-DEFAULT_ROOT = r"D:\音乐"
+# 曲库根：MUSIC3_ROOT 优先；Windows 默认 D:\音乐，其他平台默认 ~/音乐。
+# 之前硬编码 r"D:\音乐"，Linux 下 os.path.join 会造出名为 `D:\音乐` 的畸形目录（已实证）。
+_DEFAULT_ROOT_POSIX = os.path.join(os.path.expanduser("~"), "音乐")
+DEFAULT_ROOT = os.environ.get("MUSIC3_ROOT") or (
+    r"D:\音乐" if os.name == "nt" else _DEFAULT_ROOT_POSIX
+)
 INDEX_NAME = ".music3_index.json"
 
 # 各源默认落盘子目录
@@ -24,6 +29,22 @@ SRC_SUBDIR = {
 
 def index_path(root=DEFAULT_ROOT):
     return os.path.join(root, INDEX_NAME)
+
+
+def norm_sub(s):
+    """把子目录参数归一为当前平台的分隔符。
+
+    前端与旧数据里子目录多用反斜杠（`投稿\\B站`），Linux 下若直接 join 会生成
+    名字里含反斜杠的畸形目录，且与 `SRC_SUBDIR` 的 `投稿/B站` 分裂成两个目录。
+    这里统一：`\\` 与 `/` 都视作分隔符，按 os.sep 重拼；拒绝 `..` 越界。
+    """
+    if not s:
+        return ""
+    t = str(s).replace("\\", "/").strip()
+    parts = [p for p in t.split("/") if p not in ("", ".")]
+    if any(p == ".." for p in parts):
+        return ""
+    return os.sep.join(parts)
 
 
 def scan(root=DEFAULT_ROOT):

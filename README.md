@@ -7681,3 +7681,48 @@ R257 `#mtallfoldstat` 折叠记忆切 IIFE 展开态段切展开态 + 折叠态�
 3. 新建桌面 **`music3 启动中心.lnk`**：Target=`pythonw?` 否 → `python.exe`，Args=`-X utf8 launcher.py`，WorkDir=`F:\tools\music3`，Icon=`music3.ico`。
 **验收**：双击 lnk → 4 秒内 `launcher.py` 进程存活（菜单正常渲染，含 `o) 打开线上站点`）。
 
+---
+
+## 跨平台路径归一（曲库 / 下载队列 / 文件夹选择）
+
+**背景**：部署到 Linux 后暴露三个路径缺陷，本地 Windows 全部无感，属于「只在线上才炸」的类型。
+
+### 1. 子目录分隔符不归一 → 畸形目录 + 目录分裂
+前端与历史数据里子目录一律写成 `投稿\B站`。Windows 下 `os.path.join(root, '投稿\B站')` 恰好正确；**Linux 下反斜杠是合法文件名字符**，于是生成一个名字里含反斜杠的目录 `投稿\B站`，且与 `SRC_SUBDIR` 的 `投稿/B站` **分裂成两个目录**。
+
+**修法**：`library.norm_sub(s)` —— `\` 与 `/` 都视作分隔符，按 `os.sep` 重拼，并拒绝 `..` 越界。
+- 覆盖 4 个后端入口：`/api/mv?act=download`、`/api/mv?act=playlist`、`/api/playlist?act=download`、`/api/queue` 的 `dest`
+- 前端 3 处硬编码 `投稿\\B站`（`upDlAll` / `dlMVByBvid`）改为 `投稿/B站`（后端仍兼容旧反斜杠）
+- `config.DEFAULTS["src_subdir"]` 与 `library.SRC_SUBDIR` 统一用 `os.path.join`
+
+### 2. `dest` 被当作 `root` → 双重拼接嵌套
+`queue.run(root=...)` 内部按来源再拼 `library.dest_dir(t.source, root)`，而 `/api/queue` 把「目标子目录」直接当 `root` 传进去 → 选 `投稿/周杰伦` 会落到 `投稿/周杰伦/投稿/QQ音乐`。
+
+**修法**：`queue.run` 新增 `dest_sub` 参数，语义是「**覆盖**来源子目录」而非替换 root：
+- 留空 → 原行为（按来源分目录）
+- 有值 → `_dest_fixed(root, dest_sub)`，全部下到该目录，不再拼来源子目录
+- `/api/queue` 只做「留在库内」校验，`root` 恒为 `library.DEFAULT_ROOT`，`dest` 作为 `dest_sub` 下传
+
+### 3. `library.DEFAULT_ROOT` 硬编码 `D:\音乐`
+`MUSIC3_ROOT` 环境变量只覆盖了 `config["root"]`，**从未影响 `library.DEFAULT_ROOT`** → 容器内 `os.path.join('D:\音乐', '投稿/测试归一')` 在 `/app` 下造出名为 `D:\音乐` 的畸形目录（实测 `ls /app` 里真有这一项），而真正的 `/data/music` 一直是空的。
+
+**修法**：`DEFAULT_ROOT = MUSIC3_ROOT or (D:\音乐 if nt else ~/音乐)`，`config.DEFAULTS["root"]` 同规则；清掉容器内外的畸形目录。
+
+### 验收（线上实测，非推断）
+```
+# 有 dest（反斜杠输入）
+POST /api/queue {"dest":"投稿\测试归一"}
+  → /opt/music3/data/music/投稿/测试归一        # 无反斜杠、无嵌套
+# 留空 dest
+POST /api/queue {}
+  → /opt/music3/data/music/投稿/QQ音乐          # 按来源分目录
+# 负向
+find /data/music -name '*\*'   → 空
+find /data/music -path '*投稿*投稿*' → 0 条
+```
+`norm_sub` 单元 10/10（Windows）＋ Linux 侧 5/5（`投稿\B站`→`/`、`投稿\B站\专辑`→`/`、`..`→空、`投稿/../../etc`→空）。
+
+**本地回归 E2E**：登录 → 主页 → 7 tab 全渲染（s/b/h/**st**/f/q/d，注意统计页键是 `st` 不是 `t`）→ 筛选/卡片容器在位 → **mvbox / singerbox / bfoldpanel 三浮层 `display:none` 真隐藏** → console 0。截图 `docs/shots/local_regression.png`。
+
+**注**：线上批量下载 `ok=0 / fail=1` 是因 QQ 源 `no url (mid=…)` 取链失败（源端限制），与路径逻辑无关；目录创建在下载之前完成，故路径验证有效。
+
