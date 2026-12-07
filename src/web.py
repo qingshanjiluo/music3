@@ -998,6 +998,23 @@ body._nosplabel .mtspark-lastval{display:none}
   </div>
 </div>
 
+<!-- 文件夹选择浮层（body 顶层：批量页选下载目标 / 曲库页选批量移动目标） -->
+<div class="foldpanel" id="bfoldpanel" hidden>
+  <div class="foldhead">
+    <b id="bfoldtitle">选择下载文件夹</b>
+    <button class="ghost sm" onclick="bfolderClose()" title="关闭">✕</button>
+  </div>
+  <div class="foldcrumbs" id="bfoldcrumbs">全部目录</div>
+  <div class="foldlist" id="bfoldlist"></div>
+  <div class="foldfoot">
+    <span class="n" id="bfoldsel">未选择</span>
+    <input type="text" id="bfoldnew" placeholder="新建子目录名（可选）"
+           style="display:none;width:120px;padding:6px 8px;font-size:12px;border:1px solid var(--line);border-radius:8px;background:var(--card);color:var(--fg)">
+    <button class="ghost sm" id="bfoldnewgo" style="display:none">新建并移入</button>
+    <button class="ghost sm" onclick="bfolderPick()" id="bfoldpickbtn" title="确认选中当前目录">选中此目录</button>
+  </div>
+</div>
+
 <div class="tabs" role="tablist" aria-label="主导航">
   <div class="tab on" role="tab" aria-selected="true" data-p="s" aria-selected=" on" aria-controls="p-s">搜索</div>
   <div class="tab" role="tab" data-p="b" aria-selected="" aria-controls="p-b">曲库</div>
@@ -1102,6 +1119,7 @@ body._nosplabel .mtspark-lastval{display:none}
     <span class="selcount" id="lselcount">已选 0 首</span>
     <button class="ghost sm" id="lselpl">加入播放列表</button>
     <button class="ghost sm" id="lselfav">加入收藏</button>
+    <button class="ghost sm" id="lselmove">移动到…</button>
     <button class="danger sm" id="lseldel">批量删除</button>
   </div>
   <div class="msg" id="bmsg" role="status" aria-live="polite"></div>
@@ -1177,19 +1195,8 @@ body._nosplabel .mtspark-lastval{display:none}
     <button class="ghost" id="bstop">停止</button>
     <button class="ghost sm" id="bclear" title="关掉事件流并清空已完成的下载卡片">清空队列</button>
   </div>
-  <!-- 文件夹选择浮层：选曲库子目录作为下载目标，写入 bdest -->
-  <div class="foldpanel" id="bfoldpanel" hidden>
-    <div class="foldhead">
-      <b>选择下载文件夹</b>
-      <button class="ghost sm" onclick="bfolderClose()" title="关闭">✕</button>
-    </div>
-    <div class="foldcrumbs" id="bfoldcrumbs">全部目录</div>
-    <div class="foldlist" id="bfoldlist"></div>
-    <div class="foldfoot">
-      <span class="n" id="bfoldsel">未选择</span>
-      <button class="ghost sm" onclick="bfolderPick()" title="确认选中当前目录为下载目标">选中此目录</button>
-    </div>
-  </div>
+  <!-- 文件夹选择浮层已移出 pane（见文件末尾）：pane 非激活时 display:none，
+       放在里面会导致在曲库页调起时整块不渲染（rect 恒 0×0） -->
   <div id="jobbox"></div>
 </div>
 
@@ -3088,6 +3095,10 @@ $('#lselfav').onclick = async ()=>{
                             : ('收藏失败: '+(r.error||'')), r.ok?'ok':'bad');
   }catch(e){ setMsg($('#bmsg'),'收藏失败: '+e,'bad'); }
 };
+$('#lselmove').onclick = ()=>{
+  if(!_libSel.size){ setMsg($('#bmsg'),'没有选中的曲目','bad'); return; }
+  bfolderOpenFor('move');
+};
 $('#lseldel').onclick = async ()=>{
   const rels=[..._libSel]; if(!rels.length) return;
   const post = (dry)=> fetch('/api/track/delete', {method:'POST',
@@ -3106,9 +3117,10 @@ $('#lseldel').onclick = async ()=>{
     if(!confirm('将永久删除 '+pre.count+' 首：\n'+head+more+'\n\n确认删除？')) return;
     const r = await post(false);
     const skip = (r.skipped && r.skipped.length) ? ('，跳过 '+r.skipped.length) : '';
-    setMsg($('#bmsg'), r.ok ? ('已删除 '+r.count+' 首'+skip) : ('删除失败'+(r.error||'')), r.ok?'ok':'bad');
+    const okMsg = r.ok ? ('已删除 '+r.count+' 首'+skip) : ('删除失败'+(r.error||''));
     _libSelClear();
-    openDir(curSub||'');
+    await openDir(curSub||'');    // 先刷新，再覆盖提示，避免被「空分类」盖掉
+    setMsg($('#bmsg'), okMsg, r.ok?'ok':'bad');
   }catch(e){ setMsg($('#bmsg'),'删除失败: '+e,'bad'); }
 };
 async function _loadChipsOnly(){
@@ -6377,8 +6389,24 @@ let bfoldSub='';
 /* 统一用 `/` 表示层级：跨平台一致（后端 library.norm_sub 会按平台分隔符归一），
    也避免 Windows 上显示 `投稿\周杰伦` 后再传到 Linux 造成理解混乱 */
 function _foldPath(sub){ return (sub||'').replace(/\\/g,'/').replace(/^\/+|\/+$/g,''); }
-function _foldLabel(sub){ return sub ? _foldPath(sub) : '全部目录（留空 = 按来源分目录）'; }
-$('#bfolder').onclick=bfolderOpen;
+function _foldLabel(sub){
+  if(sub) return _foldPath(sub);
+  try{ if(_foldMode === 'move') return '全部目录（移动到曲库根）'; }catch(e){}
+  return '全部目录（留空 = 按来源分目录）';
+}
+$('#bfolder').onclick=()=>bfolderOpenFor('batch');
+/* 文件夹面板有两种用途：batch=选下载目标；move=选批量移动的目标目录 */
+let _foldMode='batch';
+function bfolderOpenFor(mode){
+  _foldMode = (mode==='move') ? 'move' : 'batch';
+  const mv = (_foldMode==='move');
+  const nw=$('#bfoldnew'), ng=$('#bfoldnewgo'), pb=$('#bfoldpickbtn'), ti=$('#bfoldtitle');
+  if(nw) nw.style.display = mv ? '' : 'none';
+  if(ng) ng.style.display = mv ? '' : 'none';
+  if(pb) pb.textContent = mv ? '移动到此处' : '选中此目录';
+  if(ti) ti.textContent = mv ? '选择移动到的文件夹' : '选择下载文件夹';
+  return bfolderOpen();
+}
 async function bfolderOpen(){
   const box=$('#bfoldpanel'); if(!box)return;
   bfoldSub='';
@@ -6413,10 +6441,43 @@ async function bfolderLoad(sub){
   }catch(e){ $('#bfoldlist').innerHTML='加载失败: '+e; }
 }
 function bfolderPick(){
+  if(_foldMode === 'move'){ bfolderClose(); _libMoveTo(bfoldSub); return; }
   $('#bdest').value = bfoldSub;
   $('#bdest').dispatchEvent(new Event('input'));
   bfolderClose();
   setMsg($('#msg'),'下载目标：'+(bfoldSub ? bfoldSub : '按来源分目录（QQ音乐/网易云/B站）'),'ok');
+}
+$('#bfoldnewgo').onclick = ()=>{
+  const name = ($('#bfoldnew').value||'').trim();
+  if(!name){ setMsg($('#bmsg'),'请填要新建的子目录名','bad'); return; }
+  if(/[\\/:*?"<>|]/.test(name)){ setMsg($('#bmsg'),'目录名含非法字符 : * ? " < > |','bad'); return; }
+  const dest = bfoldSub ? (bfoldSub + '/' + name) : name;
+  bfolderClose();
+  _libMoveTo(dest);
+};
+async function _libMoveTo(dest){
+  const rels = [..._libSel];
+  if(!rels.length){ setMsg($('#bmsg'),'没有选中的曲目','bad'); return; }
+  dest = (dest||'').replace(/\\/g,'/').replace(/^\/+|\/+$/g,'');
+  if(!confirm('把选中的 '+rels.length+' 首移动到「'+(dest||'曲库根')+'」？\n（同目录同名文件会跳过，不覆盖）')) return;
+  setMsg($('#bmsg'),'正在移动 '+rels.length+' 首…');
+  try{
+    const r = await (await fetch('/api/track/move', {method:'POST',
+      headers:{'Content-Type':'application/json'},
+      body: JSON.stringify({rels, dest})})).json();
+    const sk = (r.skipped||[]).length;
+    let msg, cls='ok';
+    if(r.ok){
+      msg = '已移动 '+r.count+' 首 → '+(r.dest||'曲库根')+(sk?('，跳过 '+sk+' 首'):'');
+    }else{
+      const why = (r.skipped||[]).slice(0,3).map(x=>x[0].split(/[\\/]/).pop()+': '+x[1]).join('；');
+      msg = '没有移动任何文件'+(sk?('（跳过 '+sk+' 首：'+why+'）'):'');
+      cls = 'bad';
+    }
+    _libSelClear();
+    await openDir(curSub||'');     // 先刷新（openDir 会写自己的提示），再覆盖成结果
+    setMsg($('#bmsg'), msg, cls);
+  }catch(e){ setMsg($('#bmsg'),'移动失败: '+e,'bad'); }
 }
 function bfolderClose(){
   $('#bfoldpanel').hidden=true;
@@ -7973,6 +8034,58 @@ class Handler(BaseHTTPRequestHandler):
                     ],
                     "skipped": [[a, b] for a, b in skipped],
                     "invalid": bad[:20],
+                },
+            )
+
+        if u.path == "/api/track/move":
+            # 批量移动：曲库内搬文件（同名冲突跳过，不覆盖）
+            import shutil as _sh
+
+            from . import stream as _st5
+
+            rels = body.get("rels")
+            if not isinstance(rels, list) or not rels:
+                return self._send(400, {"error": "rels required"})
+            dest_rel = library.norm_sub(body.get("dest"))
+            root = os.path.abspath(library.DEFAULT_ROOT)
+            dest_full = os.path.abspath(os.path.join(root, dest_rel)) if dest_rel else root
+            if not (dest_full == root or dest_full.startswith(root + os.sep)):
+                return self._send(400, {"error": "dest outside library"})
+            try:
+                os.makedirs(dest_full, exist_ok=True)
+            except Exception as e:
+                return self._send(500, {"error": repr(e)})
+
+            moved, skipped = [], []
+            for r in rels[:800]:
+                src = _st5.safe_join(root, str(r))
+                if not src:
+                    skipped.append([str(r), "invalid"])
+                    continue
+                if not os.path.isfile(src):
+                    skipped.append([str(r), "missing"])
+                    continue
+                if os.path.dirname(src) == dest_full:
+                    skipped.append([str(r), "same-dir"])
+                    continue
+                dst = os.path.join(dest_full, os.path.basename(src))
+                if os.path.exists(dst):
+                    skipped.append([str(r), "exists"])
+                    continue
+                try:
+                    _sh.move(src, dst)  # 用 move 而非 os.replace：跨挂载点也能搬
+                    moved.append(os.path.relpath(dst, root).replace(chr(92), "/"))
+                except Exception as e:
+                    skipped.append([str(r), repr(e)[:80]])
+            return self._send(
+                200,
+                {
+                    "ok": bool(moved),
+                    "dest": (dest_rel or "").replace(os.sep, "/"),
+                    "count": len(moved),
+                    "requested": len(rels),
+                    "moved": moved,
+                    "skipped": skipped,
                 },
             )
 

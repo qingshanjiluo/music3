@@ -7913,3 +7913,45 @@ console 0 错误   CSS 424/424 配平
 1. **Playwright `check()` 对「刚从 `hidden` 转为可见」的 checkbox 会误判不可见**（`element is not visible` 持续超时），但同一元素 `getBoundingClientRect()` 明明是 13×13。改用 `p.evaluate` 直接置 `checked` 并调 `onchange()`，测的还是同一段业务逻辑。
 2. 假 mp3 没有封面 → `/api/cover` 返回 404 → 被 console 监听当成错误。**无封面曲目 404 属正常**，断言时过滤掉 `404 + Failed to load resource`。
 
+---
+
+## 曲库批量移动（并修掉一个「浮层放在 pane 里」的隐性坑）
+
+上轮多选的自然延伸：工具栏加「移动到…」，走同一条两段式流程（选目录 → 确认 → 刷新）。
+
+### 后端 `/api/track/move`（POST `{rels, dest}`）
+- `dest` 经 `library.norm_sub` 归一后拼到曲库根，**越界直接 400**（`dest outside library`）
+- 用 `shutil.move` 而非 `os.replace` —— 后者跨挂载点会失败（曲库若挂在别的盘就搬不动）
+- 逐首判断：`invalid`（路径越界）/ `missing`（文件不存在）/ `same-dir`（已在目标目录）/ `exists`（目标同名）都进 `skipped`，**从不覆盖**
+- 单次上限 800，与批量删除一致
+
+### 前端
+- 工具栏新增 `#lselmove`；点击调 `bfolderOpenFor('move')`
+- 面板复用同一个 `#bfoldpanel`，靠 `_foldMode`（`batch` / `move`）切换三种文案与两个控件：
+  - 标题：`选择下载文件夹` ↔ `选择移动到的文件夹`
+  - 主按钮：`选中此目录` ↔ `移动到此处`
+  - move 模式额外出现「新建子目录名」输入框 + 「新建并移入」（相对**当前浏览位置**建目录，与 `mkdir` 语义一致）
+  - 底部标签：`全部目录（留空 = 按来源分目录）` ↔ `全部目录（移动到曲库根）`
+
+### 关键修复：浮层不能放在 pane 里
+`#bfoldpanel` 原本嵌在「批量」页 `#p-q` 内部。而 pane 非激活时是 `display:none`，于是从**曲库页**调起面板时，整块 `position:fixed` 浮层也一并不渲染 —— 诊断里 `#bfoldpanel / .foldfoot / #bfoldpickbtn` 的 `getBoundingClientRect()` **全是 0×0**，computed `display` 却还是 `flex`（父级被 none 掉了）。Playwright 报「element is not visible」，很容易误判成按钮样式问题。
+
+**修法**：把 `#bfoldpanel` 整块搬到 `body` 顶层（aboutmodal 之后）。这同时让批量页的「选文件夹」也回到正确层级。
+
+### 顺带修：结果提示被刷新覆盖
+`_libMoveTo` / 批量删除原来先 `setMsg('已移动 3 首…')` 再 `openDir()`，而 `openDir` 结尾会写「空分类 / 共 N 首」把结果盖掉 —— 实测断言拿到的永远是「空分类」。改成 **`await openDir()` 之后再 setMsg**，结果可见。
+
+### 验收
+**本地 E2E**（`D:\音乐\_e2e_move` 造 3 首，绝不碰用户曲库）：
+```
+3 卡片 | 全选「已选 3 首」| 「移动到…」可见
+面板切 move 态：新建输入/新建并移入 均可见，按钮文案「移动到此处」
+进入 _e2e_move/dst → 「移动到此处」→ 确认框「把选中的 3 首移动到「_e2e_move/dst」？」
+结果「已移动 3 首 → _e2e_move/dst」| 源目录空 | 目标 3 个文件 | 视图刷新为 0 卡片
+console 0 错误   CSS 424/424
+```
+**补充验证**：批量页「选文件夹」回归（`newHidden=true`、文案/标题为 batch 值、`bdest=_e2e_mv2/src`、选完自动关闭）；「新建并移入」→ `已移动 2 首 → 新专辑`，目录内 2 个文件。
+**全站回归**：登录→7 tab→三浮层 `display:none`→console 0。
+
+**测试事故与清理**：「新建并移入」用例没先导航进子目录，导致新建目录落在**曲库根**（`D:\音乐\新专辑`）。已核对其内容只有两首测试曲并删除，未触碰用户文件。
+
