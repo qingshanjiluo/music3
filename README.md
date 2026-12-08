@@ -9104,3 +9104,53 @@ console 0   CSS 453/453   node --check 通过
 - 网易云按钮判的是**账号身份**（MUSIC_U 有效性），不判"能不能下版权曲"——后者还要看会员与地区。
 - 三个按钮都不改配置：想生效仍要「保存设置」。
 
+---
+
+## 验收基建：`tests/gate.py` 统一门禁 + `tests/e2e_download_smoke.py` 真实下载冒烟
+
+连着两起"看着没事其实坏了"（镜像缺 yt-dlp、内联 `onclick` 调不到函数），说明每轮的验收手段本身要固化。
+
+### `tests/gate.py`：改完代码先跑这一支
+四段检查，全部纯静态、秒级：
+1. **Python 语法**：`src/*.py` + `run.py` + `launcher.py` 逐个 `compile()`
+2. **CSS 配平**：从 `PAGE` 抽 `<style>`，去掉注释后数 `{` 与 `}`；再扫 `var(--x)` 引用 vs `--x:` 定义，**列出未定义的变量**
+3. **内联 JS 语法**：抽出 `<script>…</script>` 逐块 `node --check`（Python 的 `ast.parse` 看不见 HTML 里的 JS，这坑上轮刚踩）
+4. **危险写法扫描**：`getElementById(id + '-')` 双拼、`window._sfull`（`let` 不在 window 上）、内联 `onclick` 调函数计数（只统计不判失败）
+
+### 它第一次跑就抓到真 bug
+```
+CSS 变量未定义: --bg2, --card
+```
+这两个变量被引用（`select`/`.joblog-line:hover`/文件夹面板的新建输入框等），但 `:root` 里从没定义过。
+**CSS 里 `var()` 引用未定义的自定义属性，整条声明会失效**（背景变透明），浏览器不报错、console 也干净 —— 纯人工看根本发现不了。
+补上 `--card:#ffffff; --bg2:#efece5;`（等于 `--panel`/`--panel2`）后实测：
+```
+getComputedStyle(documentElement).getPropertyValue('--card') → #ffffff
+临时元素 background:var(--bg2)                                → rgb(239, 236, 229)   ← 之前是 rgba(0,0,0,0)
+#bfoldnew（文件夹面板的新建框）背景                            → rgb(255, 255, 255)   ← 之前透明
+```
+截图 `docs/shots/folder_panel_cardbg.png`
+
+### `tests/e2e_download_smoke.py`：真的把歌下下来
+上上轮的生产事故是"整条下载链路是死的，但站点能开、列表能渲染、console 全干净"。所以必须有**一条真下载**：
+```
+POST /api/queue {keywords:["晴天 周杰伦"], n:1, sources:["qq"], dest:"_e2e_dl"}
+轮询 /api/jobs 直到 done/error/canceled
+断言：state=done、ok=1、落盘 mp3 >200KB、文件名含「晴天」
+清理：删掉 _e2e_dl、curlb 曲库总数回到基线（5188）
+实测：state=done ok=1 → _e2e_dl/周杰伦 - 晴天.mp3 8.6MB，耗时 123.6s，清理后 5188 首
+```
+**代价**：跑一次约 2 分钟（QQ 取 vkey + 下载 + 打标签），不适合每轮都跑；建议改动下载/源相关代码时必跑。
+测试目录永远是独立子目录，**绝不动 `投稿/`**。
+
+### 本轮两个新坑（已写进纪律）
+1. **E2E 读 CSS 变量要在"应用页真的加载后"**：我第一版在 `location.pathname` 变化后立刻 `getComputedStyle`，那时首页 `<style>` 还没进 DOM，读到空串误判"变量未定义"。
+2. **队列卡片容器是 `#jobbox`，不是 `#jobs`**：选择器写错导致 `job_cards=0`，差点误判"任务丢失"。
+   **纪律**：断言 DOM 前先 `grep` 出真实 id/class（`tests/gate.py` 的危险模式扫描帮不上这种忙）。
+
+### 用法
+```bash
+python -X utf8 tests\gate.py                    # 每轮必跑
+python -X utf8 tests\e2e_download_smoke.py       # 动下载/源相关代码时跑
+```
+

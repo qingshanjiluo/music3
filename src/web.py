@@ -168,6 +168,9 @@ PAGE = r"""<!doctype html>
   color-scheme:light;   /* 系统深色模式下强制原生控件(checkbox/select/scrollbar)走浅色, 免与纸白皮撕裂 */
   /* 唱片内页（liner notes）：纸白底 · 墨黑字 · 朱砂红唱片标签 */
   --bg:#f7f5f0; --panel:#ffffff; --panel2:#efece5; --line:#e2ddd3;
+  /* 兼容别名：历史代码里用过 var(--card)/var(--bg2)。未定义的自定义属性会让整条声明失效
+     （背景变透明而不报错），所以在这里补上，值等同于 panel / panel2。 */
+  --card:#ffffff; --bg2:#efece5;
   --fg:#1c1a17; --dim:#77706a; --acc:#c4381f; --acc2:#2f4f44;
   --ok:#2f7d55; --warn:#96650a; --bad:#a3261a; --radius:3px;
 
