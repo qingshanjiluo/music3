@@ -584,6 +584,9 @@ body._nosplabel .mtspark-lastval{display:none}
 .grpact{display:inline-flex;align-items:center;gap:7px;flex:0 0 auto}
 .grpact .n{font-size:12px;color:var(--dim)}
 .grpact .grpmv{padding:3px 9px;font-size:11.5px;border-radius:8px;white-space:nowrap}
+/* 歌手主页分组勾选 */
+.grpact .sgrppick{width:14px;height:14px;margin:0 2px 0 0;cursor:pointer;accent-color:#b03a2e;vertical-align:middle}
+.sgrp.on{box-shadow:inset 0 0 0 1px rgba(176,58,46,.45);border-radius:8px}
 .salbum{font-size:13px;font-weight:700;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
 /* 搜索行「本地已有 / 同名」标记 */
 .lb{display:inline-block;font-size:10.5px;line-height:1.5;padding:0 5px;border-radius:6px;
@@ -2640,7 +2643,9 @@ function singerOpen(artistName){
               onclick="singerAlbumSearch('${_gJs}','${_aJs}')"
               onkeydown="if(event.key==='Enter'||event.key===' '){event.preventDefault();singerAlbumSearch('${_gJs}','${_aJs}');}">${esc(g)}<span class="albgo">搜专辑 ›</span></span>`
       : `<span class="salbum">${esc(g)}</span>`;
-    html+=`<div class="sgrp"><div class="sgrphead">${_head}<span class="grpact"><span class="n">${items.length} 首</span>`+
+    html+=`<div class="sgrp"><div class="sgrphead">${_head}<span class="grpact">`+
+      `<input type="checkbox" class="sgrppick" data-gi="${gi}" onchange="sgrpSync()" aria-label="选择本组">`+
+      `<span class="n">${items.length} 首</span>`+
       `<button class="ghost sm grpmv" onclick="singerGroupMV(${gi})" title="按歌名在 B 站找 MV 并下载本组">本组 MV</button></span></div><div class="slist">`;
     items.forEach((t,i)=>{
       const sc=(t.score===null||t.score===undefined)?'':`<span class="sc ${scCls(t.score)}">${Number(t.score).toFixed(2)}</span>`;
@@ -2657,7 +2662,58 @@ function singerOpen(artistName){
   });
   groups.innerHTML=html||'<div class="scard"><div class="scardbody"><div class="scardtitle">无歌曲</div></div></div>';
   cntEl.textContent=rows.length+' 首 · '+byAlbum.size+' 张专辑';
+  cntEl.dataset.base = cntEl.textContent;
+  if(acts && byAlbum.size){
+    acts.innerHTML =
+      `<button class="ghost sm" onclick="sgrpAll(true)" title="选中全部专辑分组">全选组</button>` +
+      `<button class="ghost sm" onclick="sgrpAll(false)" title="取消全部选择">全不选</button>` +
+      `<button class="ghost sm" id="sgrpmvsel" onclick="singerMVSelected()" disabled title="把选中分组的歌曲按歌名配 MV">配 MV(选中0)</button>`;
+    sgrpSync();
+  }
   box.hidden=false;
+}
+/* 歌手主页：勾选若干分组 → 一次配 MV（与 UP 主页的视频勾选同款交互） */
+function sgrpPicked(){
+  return Array.from(document.querySelectorAll('#singergroups .sgrppick:checked'))
+              .map(c=>parseInt(c.dataset.gi,10)).filter(n=>!isNaN(n));
+}
+function sgrpSync(){
+  const gis = sgrpPicked();
+  const total = gis.reduce((n,gi)=>n+(((window._sgrpItems||{})[gi]||[]).length), 0);
+  const b = $('#sgrpmvsel');
+  if(b){ b.disabled = (gis.length===0); b.textContent = '配 MV(选中' + total + ')'; }
+  document.querySelectorAll('#singergroups .sgrp').forEach(g=>{
+    const c = g.querySelector('.sgrppick');
+    g.classList.toggle('on', !!(c && c.checked));
+  });
+  const cnt = $('#singercount');
+  if(cnt && cnt.dataset.base){
+    cnt.textContent = cnt.dataset.base + (gis.length ? (' · 已选 ' + gis.length + ' 组') : '');
+  }
+}
+function sgrpAll(on){
+  document.querySelectorAll('#singergroups .sgrppick').forEach(c=>{ c.checked = !!on; });
+  sgrpSync();
+}
+async function singerMVSelected(){
+  const gis = sgrpPicked();
+  if(!gis.length){ setMsg($('#msg'),'没有选中任何分组','bad'); return; }
+  const items = [];
+  gis.forEach(gi=>{ (window._sgrpItems||{})[gi].forEach(t=>items.push(t)); });
+  if(!items.length){ setMsg($('#msg'),'选中的分组没有可匹配的歌曲','bad'); return; }
+  const sub = '投稿/B站';
+  if(!confirm('按歌名在 B 站找 MV 并下载选中的 '+gis.length+' 组共 '+items.length+' 首（存 '+sub+'）？\n匹配不到的会自动跳过。')) return;
+  setMsg($('#msg'),'启动选中分组 MV 匹配 '+items.length+' 首 …');
+  try{
+    const d = await (await fetch('/api/mv/automv', {method:'POST',
+      headers:{'Content-Type':'application/json'},
+      body: JSON.stringify({items, sub})})).json();
+    if(d.error){ setMsg($('#msg'),'错误: '+d.error,'bad'); return; }
+    singerClose(); sovHide();
+    setTab('q');
+    if(typeof subscribe==='function') subscribe(d.job_id, d.total||items.length);
+    setMsg($('#msg'),'选中分组 MV 已启动：'+(d.total||items.length)+' 首，进度见「批量」页');
+  }catch(e){ setMsg($('#msg'),'失败: '+e,'bad'); }
 }
 /* 歌手主页：按歌名在 B 站找 MV 并下载本组（异步 job，进度见「批量」页） */
 async function singerGroupMV(gi){
