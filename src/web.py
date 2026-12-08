@@ -531,6 +531,15 @@ body._nosplabel .mtspark-lastval{display:none}
   border-radius:10px;font-size:12.5px}
 .selbar[hidden]{display:none !important}
 .selcount{font-weight:600;color:var(--acc);margin-right:auto}
+/* 曲库筛选/排序条 */
+.libfilter{display:flex;align-items:center;gap:7px;flex-wrap:wrap;padding:7px 10px;margin:0 0 9px;
+  background:rgba(47,79,68,.055);border:1px solid rgba(47,79,68,.18);border-radius:10px;font-size:12.5px}
+.libfilter .lf-t{color:var(--dim);font-size:12px}
+.libfilter .lf-sep{color:var(--dim)}
+.libfilter select,.libfilter input{font-family:inherit;font-size:12.5px;padding:5px 8px;border:1px solid var(--line);
+  border-radius:8px;background:var(--card);color:var(--fg)}
+.libfilter input[type=number]{width:92px}
+.libfilter .lf-info{color:var(--dim);font-size:12px;margin-left:auto}
 /* 加载骨架：曲库/表格加载时显示，避免空白跳动 */
 .sk{background:linear-gradient(90deg,#eeebe4 25%,#faf9f5 50%,#eeebe4 75%);
   background-size:200% 100%;animation:skSlide 1.2s linear infinite;border-radius:9px}
@@ -1150,6 +1159,26 @@ body._nosplabel .mtspark-lastval{display:none}
       <span class="on" data-v="grid">网格</span>
       <span data-v="list">列表</span>
     </div>
+  </div>
+  <!-- 筛选/排序：服务端过滤+排序，作用于整个目录而非当前页 -->
+  <div class="libfilter">
+    <span class="lf-t">排序</span>
+    <select id="lfsort" aria-label="排序方式">
+      <option value="">默认（文件名）</option>
+      <option value="name:asc">名称 ↑</option>
+      <option value="name:desc">名称 ↓</option>
+      <option value="size:desc">大小 ↓（找大文件）</option>
+      <option value="size:asc">大小 ↑（找小文件/试听）</option>
+      <option value="mtime:desc">最近下载</option>
+      <option value="mtime:asc">最早下载</option>
+    </select>
+    <span class="lf-t">大小</span>
+    <input type="number" id="lfmin" min="0" step="0.1" placeholder="最小 MB">
+    <span class="lf-sep">~</span>
+    <input type="number" id="lfmax" min="0" step="0.1" placeholder="最大 MB">
+    <button class="ghost sm" id="lfapply">应用</button>
+    <button class="ghost sm" id="lfreset">重置</button>
+    <span class="lf-info" id="lfinfo"></span>
   </div>
   <div class="crumbs" id="crumbs" role="navigation" aria-label="目录位置"><span class="n">全部目录</span></div>
   <div class="chips" id="chips"></div>
@@ -3487,8 +3516,14 @@ function emptyBox(icon, title, sub, hint, acts){
 }
 const PAGE = 400;               // 曲库分页：每页 400，触底续拉（归档 4708 全可见）
 let _libTotal = 0;
+/* 曲库筛选/排序状态：由工具栏控件写入，_libPage 每页都带上（服务端过滤+排序） */
+let _libFilter = { minmb: "", maxmb: "", sort: "", order: "asc" };
 async function _libPage(sub, offset){
-  const d = await (await fetch(`/api/ls?sub=${encodeURIComponent(sub)}&limit=${PAGE}&offset=${offset}&id3=1`)).json();
+  const q = new URLSearchParams({ sub, limit: PAGE, offset, id3: 1 });
+  if(_libFilter.minmb) q.set('minmb', _libFilter.minmb);
+  if(_libFilter.maxmb) q.set('maxmb', _libFilter.maxmb);
+  if(_libFilter.sort){ q.set('sort', _libFilter.sort); q.set('order', _libFilter.order || 'asc'); }
+  const d = await (await fetch('/api/ls?' + q.toString())).json();
   return {items: d.items||[], got: (d.items||[]).length, dirs: d.dirs||[]};   // dirs 必须透传, 否则 subDirs 恒 null 下钻不画
 }
 function renderCrumbs(sub){
@@ -3546,8 +3581,39 @@ async function openDir(sub, keepScroll){
     setMsg($('#bmsg'), sub+' · 共 '+items.length+' 首');
   }catch(e){setMsg($('#bmsg'),'失败: '+e,'bad');}
 }
-$('#reload').onclick=loadChips;
-$('#fq').onkeydown=e=>{if(e.key==='Enter')doFind();};
+$('#reload').onclick=loadChips;$('#fq').onkeydown=e=>{if(e.key==='Enter')doFind();};
+/* ---------- 曲库筛选/排序 ---------- */
+function _lfSync(){
+  const sv = $('#lfsort').value || '';
+  const [s, o] = sv ? sv.split(':') : ['', 'asc'];
+  _libFilter.sort = s; _libFilter.order = o || 'asc';
+  _libFilter.minmb = ($('#lfmin').value || '').trim();
+  _libFilter.maxmb = ($('#lfmax').value || '').trim();
+  const bits = [];
+  if(_libFilter.minmb || _libFilter.maxmb)
+    bits.push('大小 ' + (_libFilter.minmb || '0') + '~' + (_libFilter.maxmb || '∞') + ' MB');
+  if(s) bits.push('按' + ({name:'名称', size:'大小', mtime:'时间'}[s] || s) + (o === 'desc' ? '↓' : '↑'));
+  $('#lfinfo').textContent = bits.length ? ('筛选中：' + bits.join(' · ')) : '';
+}
+async function _lfApply(){
+  _lfSync();
+  await openDir(curSub || '');
+  // openDir 的空态提示会覆盖，补一句筛选结果
+  if(_libFilter.minmb || _libFilter.maxmb || _libFilter.sort){
+    const n = (window._curList||[]).length;
+    setMsg($('#bmsg'), n ? ('筛选后 ' + n + ' 首') : '没有符合筛选条件的曲目', n ? 'ok' : 'bad');
+  }
+}
+$('#lfapply').onclick = _lfApply;
+$('#lfreset').onclick = ()=>{
+  $('#lfsort').value=''; $('#lfmin').value=''; $('#lfmax').value='';
+  _libFilter = { minmb:'', maxmb:'', sort:'', order:'asc' };
+  _lfSync();
+  openDir(curSub || '');
+};
+$('#lfsort').onchange = _lfApply;
+['lfmin','lfmax'].forEach(id=>{ const el=$('#'+id); if(el) el.onkeydown = e=>{ if(e.key==='Enter') _lfApply(); }; });
+_lfSync();
 $('#fgo').onclick=doFind;
 async function doFind(){
   const q=$('#fq').value.trim(); if(!q)return;
@@ -8036,14 +8102,31 @@ class Handler(BaseHTTPRequestHandler):
                 dirs = browse.list_dirs(os.path.join(library.DEFAULT_ROOT, sub) if sub else library.DEFAULT_ROOT)
                 if not sub:
                     return self._send(200, {"dirs": dirs})
+                def _mb2b(v):
+                    """MB 字符串 → 字节；非法/≤0 一律 0（= 不限）。"""
+                    try:
+                        x = float(str(v or "0").strip())
+                        return int(x * 1048576) if x > 0 else 0
+                    except Exception:
+                        return 0
+
                 rows = browse.list_tracks(
                     library.DEFAULT_ROOT,
                     sub,
                     limit=int(g("limit", "200")),
                     offset=int(g("offset", "0")),
                     read_id3=g("id3", "0") == "1",
+                    min_size=_mb2b(g("minmb", "0")),
+                    max_size=_mb2b(g("maxmb", "0")),
+                    sort=g("sort", ""),
+                    order=g("order", "asc"),
                 )
-                return self._send(200, {"sub": sub, "count": len(rows), "items": rows, "dirs": dirs})
+                return self._send(200, {"sub": sub, "count": len(rows), "items": rows,
+                                        "dirs": dirs,
+                                        "filter": {"minmb": g("minmb", "0"),
+                                                   "maxmb": g("maxmb", "0"),
+                                                   "sort": g("sort", ""),
+                                                   "order": g("order", "asc")}})
 
             if u.path == "/api/find":
                 from . import browse

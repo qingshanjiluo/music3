@@ -30,10 +30,14 @@ def list_dirs(root):
     return out
 
 
-def list_tracks(root, sub="", limit=2000, offset=0, read_id3=False):
+def list_tracks(root, sub="", limit=2000, offset=0, read_id3=False,
+                min_size=0, max_size=0, sort="", order="asc"):
     """列出某子目录下的曲目（相对 root 的路径前缀）。
-    read_id3=True 时用 ID3 的 title/artists 覆盖文件名视图（mtime 缓存零成本）——
-    R19 fixmeta 写入的 TPE1 只有走 ID3 才显示得出来。"""
+
+    read_id3=True 时用 ID3 的 title/artists 覆盖文件名视图（mtime 缓存零成本）。
+    新增：min_size/max_size 字节区间过滤（0=不限）；sort=name|size|mtime，order=asc|desc。
+    过滤与排序都在**分页之前**做 —— 只作用当前页会误导用户。
+    """
     base = os.path.join(root, sub) if sub else root
     if not os.path.isdir(base):
         return []
@@ -46,9 +50,16 @@ def list_tracks(root, sub="", limit=2000, offset=0, read_id3=False):
                 continue
             full = os.path.join(dp, f)
             try:
-                size = os.path.getsize(full)
+                st = os.stat(full)
+                size = st.st_size
+                mtime = st.st_mtime
             except Exception:
                 size = 0
+                mtime = 0.0
+            if min_size and size < min_size:
+                continue
+            if max_size and size > max_size:
+                continue
             stem = f[:-4]
             if " - " in stem:
                 artist, title = stem.split(" - ", 1)
@@ -59,10 +70,19 @@ def list_tracks(root, sub="", limit=2000, offset=0, read_id3=False):
                     "title": title,
                     "artists": artist,
                     "size": size,
+                    "mtime": mtime,
+                    "name": f,
                     "rel": os.path.relpath(full, root),
                     "path": full,
                 }
             )
+    _key = {
+        "size": lambda r: r.get("size") or 0,
+        "mtime": lambda r: r.get("mtime") or 0,
+        "name": lambda r: (r.get("name") or "").lower(),
+    }.get(sort or "")
+    if _key:
+        out.sort(key=_key, reverse=(order == "desc"))
     page = out[offset : offset + limit]
     if read_id3:
         # ID3 兜底只读本页（≤limit 行）——整目录（4708 文件）读 ID3 必超 180s
