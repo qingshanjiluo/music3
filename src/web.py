@@ -7247,6 +7247,14 @@ function _dupRowsHtml(sample){
     `${x.size?(' <span style="color:var(--dim)">('+(x.size/1048576).toFixed(1)+' MB)</span>'):''}</div>`+
     `<div class="mono" style="padding-left:12px;color:var(--dim)">保留 ${esc(x.kept)}</div></div>`).join('');
 }
+/* 把「按目录可回收」里的某个目录直接设为淘汰目录，并立即重预览 */
+function dupLoseThis(dir){
+  const el = $('#duplose');
+  if(!el) return;
+  el.value = dir || '';
+  setMsg($('#dmsg'), '已把 ' + (dir||'（空）') + ' 设为淘汰目录，正在重算…');
+  dupPreview();
+}
 function dupDrill(dir){
   _dupDrill = (_dupDrill===dir) ? '' : dir;   // 再点一次取消
   if(!_dupSample.length){ return; }
@@ -7294,11 +7302,12 @@ async function dupPreview(){
       : '没有需要删除的重复文件', d.removed?'ok':'');
     $('#dlist').innerHTML = (d.sample||[]).length
       ? ((d.by_dir||[]).length ? (
-          '<div class="statcard" style="margin-bottom:10px"><div class="k">按目录可回收（前 10）· 点目录只看该目录的明细</div>' +
+          '<div class="statcard" style="margin-bottom:10px"><div class="k">按目录可回收（前 10）· 点目录只看明细，「淘汰」= 只清该目录的副本</div>' +
           '<table class="dirtable" style="width:100%;font-size:12px"><tbody>' +
           (d.by_dir||[]).map(x=>`<tr class="dirdrill${_dupDrill===x.dir?' on':''}" onclick="dupDrill('${esc(x.dir).replace(/'/g,"\\'")}')" title="只看该目录会删哪些文件（不改变删除范围）">`+
             `<td>${esc(x.dir)}</td><td class="n">${x.count} 个</td>`+
-            `<td class="n">${_human(x.bytes)}</td></tr>`).join('') +
+            `<td class="n">${_human(x.bytes)}</td>`+
+            `<td style="width:70px;text-align:right"><button class="ghost sm" onclick="event.stopPropagation();dupLoseThis('${esc(x.dir).replace(/'/g,"\\'")}')" title="把该目录设为淘汰目录：只删它里面的副本，保留目录外那份">淘汰</button></td></tr>`).join('') +
           '</tbody></table></div>') : '')
         + (_dupDrill ? `<div class="msg" style="margin-bottom:8px">只看 <b>${esc(_dupDrill)}</b> 的明细 · <a href="javascript:void(0)" onclick="dupDrill('')">显示全部</a></div>` : '')
         + _dupRowsHtml(d.sample||[])
