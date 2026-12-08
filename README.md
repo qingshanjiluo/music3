@@ -8905,3 +8905,70 @@ console 0   CSS 453/453   库内 mp3 仍 5188
 - 用相对路径而不是绝对路径：同一个 m3u8 在 Windows 与 Linux 侧都能用（相对曲库根）
 - 不覆盖收藏页那份实现（`favs.m3u8`）—— 两处场景不同（收藏带未下载项、曲库必是已下载）
 
+---
+
+## 【生产缺陷修复】B站源整体不可用：容器里没有 yt-dlp
+
+### 怎么发现的
+本轮核对线上曲库时发现 mp3 从 3 首变成 **5 首**，查明是**用户在真实使用站点**（`history.json` 里 09:25/09:30 UTC = 17:25/17:29 北京时间正好对应两首新歌的播放记录，`文件 mtime` 也吻合）。
+顺着用户的操作记录查到 `jobs.json` 里 **两个 `state=error` 的 mv 任务**（17:18、17:31），错误完全一样：
+
+```
+yt-dlp rc=-1: FileNotFoundError(2, 'No such file or directory')
+meta: {"bvid": "...", "title": "许家印进行曲，朋友的酒MV"}
+```
+
+—— 用户点了两次「配 MV / 下载」，都瞬间失败。
+
+### 根因
+```
+docker exec music3 which yt-dlp          → 空
+docker exec music3 python -c "import yt_dlp"  → ModuleNotFoundError
+```
+镜像 `music3-runtime:1` **根本没装 yt-dlp**；而 `src_bili.py` 的三处调用都是裸命令 `["yt-dlp", …]`（`artist.py` 抓 UP 主视频那处也是），于是：
+- B站**音频**下载 → 直接 FileNotFoundError（整个 bilibili 源废掉）
+- B站**视频/MV**下载 → 同上
+- `search_ytdlp` 兜底搜索 → 同上
+- UP 主视频列表 → 同上
+
+这是个**静默已久的生产事故**：搜索走的是 B站 web API（不需要 yt-dlp），所以站点看起来正常，只有真正下载时才炸。
+
+### 修法（双管）
+1. **命令解析**：新增 `_ytdlp_cmd()`
+   - PATH 上有 `yt-dlp` → 用它
+   - 否则 `import yt_dlp` 成功 → 用 `[sys.executable, "-m", "yt_dlp"]`
+   - 都没有 → 返回老命令，让报错保持清晰
+   3 处 `src_bili` + 1 处 `artist.py` 全部改为 `_ytdlp_cmd() + [...]`
+2. **装到持久化位置**：`pip install --target /app/vendor yt-dlp`（`/app` 是 bind mount，容器重启不丢），并把 `/app/vendor` 交给子进程
+
+### 关键坑：子进程不继承父进程的 sys.path
+第一版只在父进程 `sys.path.insert(0, "/app/vendor")` 里做"能不能 import"的探测，结果：
+```
+cmd = ['/usr/local/bin/python','-m','yt_dlp']
+→ /usr/local/bin/python: No module named yt_dlp
+```
+**父进程能 import ≠ 子进程能 import**。修法：`_env_for_child()` 给子进程补 `PYTHONPATH=/app/vendor`，`_run()` 与 `artist.py` 的 `subprocess.run` 都改用这个 env。
+（顺带把 vendor 目录去重，之前 `PYTHONPATH` 出现了 `/app/vendor:/app/vendor`。）
+
+### 第二个坑：`download()` 里没有 `ck_args`
+给音频下载加"403/412 → 提示填 SESSDATA"时，我抄了 `download_video` 的判断，但 `download()` 里**根本没有 `ck_args` 变量** → `NameError`（比原来的报错更糟）。顺手还发现：**音频下载从来没把 cookie 传给 yt-dlp**（只有视频那条接了 `_cookie_args()`）。一并修：`download()` 现在 `ck_args = _cookie_args()` 且 `] + ck_args + [url]`。
+
+### 验收（线上真实执行）
+```
+PYTHONPATH = /app/vendor
+yt-dlp rc=0  ver=2026.12.06          ← 从"命令不存在"到真的能跑
+音频下载（无 cookie）→ B站拒绝了匿名请求（403/412/567）：请在「设置 → B站 Cookie」填 SESSDATA 后重试
+                       ← 从 FileNotFoundError / NameError 变成可操作提示
+数据核对：/data/music 仍 5 首（用户数据一首未动），无 _verify_bili 残留
+站点：local 200 / public 200
+```
+本地回归：全站 7 tab + r41 导出用例 全绿，console 0。
+
+### 残留问题与下一步
+- **B站下载现在卡在 cookie**：服务器没配 `SESSDATA`，所以真实下载仍会 403/412。这是**用户侧配置**（设置 → B站 Cookie），代码侧已经能给出明确指引。影子验证：`src_bili._cookie_args()` 有值时会拼进 `-–add-header`，这条路径本轮未测（无 cookie 可用）。
+- **镜像仍是 `music3-runtime:1`**：yt-dlp 靠 `/app/vendor` 活着。若哪天重建容器并清空 `/opt/music3/app`，会退回本次修复前的状态 —— 且**代码有兜底**（`_ytdlp_cmd()` 会退到 `-m yt_dlp`，若模块也没了才给出裸命令报错）。下次重建镜像应把 `yt-dlp` 写进 Dockerfile。
+- 记录一条纪律：**"站点能打开"不等于"功能可用"**。用户实际使用会撞到只在特定路径触发的依赖缺失，而我的回归脚本从来只验证列表渲染。以后回归应至少有一条"真实下载一次"的冒烟（本轮正是靠用户的失败任务才发现）。
+
+### 附：曲库数字纠正
+此前我把 `装作人的小孩 洛天依 ver..mp3`（09:31 落盘）记为"测试期残留" —— **误判**，`history.json` 显示 01:31 UTC 有播放记录，同样是用户操作。线上 5 首全部为用户数据，任何清理动作都不许碰 `投稿/`。
+
