@@ -1179,6 +1179,7 @@ body._nosplabel .mtspark-lastval{display:none}
     <button class="ghost" id="reload">刷新</button>
     <button class="ghost" id="mkdir">新建文件夹</button>
     <button class="ghost" id="redir">改名当前</button>
+    <button class="ghost" id="libexp" title="把当前列表（含筛选与排序）导出为 m3u8 播放列表">导出 m3u8</button>
     <div class="vtog" role="radiogroup" aria-label="视图切换">
       <span class="on" data-v="grid">网格</span>
       <span data-v="list">列表</span>
@@ -3823,6 +3824,30 @@ async function openDir(sub, keepScroll){
   }catch(e){setMsg($('#bmsg'),'失败: '+e,'bad');}
 }
 $('#reload').onclick=loadChips;$('#fq').onkeydown=e=>{if(e.key==='Enter')doFind();};
+/* 导出当前曲库列表为 m3u8（跟随当前筛选与排序，不是整个目录） */
+$('#libexp').onclick = ()=>{
+  const items = (window._curList||[]);
+  if(!items.length){ setMsg($('#bmsg'),'当前列表为空，先打开一个目录','bad'); return; }
+  const lines = ['#EXTM3U'];
+  items.forEach(t=>{
+    if(!t.rel) return;
+    const name = [t.artists, t.title || String(t.rel).split(/[\\/]/).pop()].filter(Boolean).join(' - ');
+    const dur = (t.duration!=null) ? Math.max(-1, Math.round(+t.duration||0)) : -1;
+    lines.push('#EXTINF:' + dur + ',' + name);
+    lines.push(String(t.rel).replace(/\\/g, '/'));   // m3u8 用 / 更通用（VLC/foobar 跨平台）
+  });
+  if(lines.length < 2){ setMsg($('#bmsg'),'没有可导出的曲目（缺少路径）','bad'); return; }
+  const subLab = (curSub||'全部').replace(/[\\/]+/g,'_') || '全部';
+  const fname = 'music3-' + subLab + '-' + items.length + '.m3u8';
+  const blob = new Blob([lines.join('\r\n')], {type:'audio/x-mpegurl'});
+  const a = document.createElement('a');
+  a.href = URL.createObjectURL(blob);
+  a.download = fname;
+  a.click();
+  setTimeout(()=>URL.revokeObjectURL(a.href), 4000);
+  const filtered = (_libFilter && (_libFilter.minmb||_libFilter.maxmb||_libFilter.sort));
+  setMsg($('#bmsg'), '已导出 ' + items.length + ' 首' + (filtered ? '（当前筛选/排序）' : '') + ' → ' + fname, 'ok');
+};
 /* 「仅看未下载」开关 */
 (function(){
   const el = document.getElementById('sonlynew');
