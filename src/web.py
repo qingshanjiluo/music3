@@ -7238,16 +7238,20 @@ async function dupPreview(){
       body:JSON.stringify({by, keep, dry:true, sub:($('#dupsub')||{}).value||''})})).json();
     if(d.error){ setMsg($('#dmsg'),'错误: '+d.error,'bad'); return; }
     _dupPlan={by:d.by, keep:d.keep, cnt:d.removed, sub:($('#dupsub')||{}).value||''};
+    const gb = (d.reclaim_bytes||0)/1073741824;
+    const mb = (d.reclaim_bytes||0)/1048576;
+    const human = gb >= 1 ? gb.toFixed(2)+' GB' : mb.toFixed(1)+' MB';
     setMsg($('#dmsg'), d.removed
-      ? ('预览：将删除 '+d.removed+' 个重复文件（保留每组 1 份，优先 投稿 > 其他 > _归档_封存）')
+      ? ('预览：将删除 '+d.removed+' 个重复文件，可回收 '+human+'（保留每组 1 份，优先 投稿 > 其他 > _归档_封存）')
       : '没有需要删除的重复文件', d.removed?'ok':'');
     $('#dlist').innerHTML = (d.sample||[]).length
-      ? (d.sample||[]).map(x=>`<div class="jobcard"><div class="mono" style="color:var(--bad)">DEL ${esc(x.path)}</div>`+
+      ? (d.sample||[]).map(x=>`<div class="jobcard"><div class="mono" style="color:var(--bad)">DEL ${esc(x.path)}`+
+          `${x.size?(' <span style="color:var(--dim)">('+(x.size/1048576).toFixed(1)+' MB)</span>'):''}</div>`+
           `<div class="mono" style="padding-left:12px;color:var(--dim)">保留 ${esc(x.kept)}</div></div>`).join('')
       : emptyBox('✓','没有可删的重复文件','换比对方式或先「扫描重复」看看','');
     if(d.removed){
       const b=$('#dupgo'); b.style.display=''; b.disabled=false;
-      b.textContent='确认删除这 '+d.removed+' 个文件';
+      b.textContent='确认删除这 '+d.removed+' 个文件（回收 '+human+'）';
     }
   }catch(e){ setMsg($('#dmsg'),'预览失败: '+e,'bad'); }
 }
@@ -9163,7 +9167,30 @@ class Handler(BaseHTTPRequestHandler):
                 if not sub or not cand.startswith(os.path.abspath(root2) + os.sep):
                     return self._send(400, {"error": "sub outside library"})
                 root2 = cand
-            dups, removed = _dd2.clean_dups(root2, by=by, keep=keep, dry=dry)
+            # 回收空间：真删之后文件就没了，所以**先量再删**。
+            if dry:
+                dups, removed = _dd2.clean_dups(root2, by=by, keep=keep, dry=True)
+                reclaim = 0
+                for p, _k in removed:
+                    try:
+                        reclaim += os.path.getsize(p) if os.path.exists(p) else 0
+                    except Exception:
+                        pass
+                sample = [{"path": p, "kept": k,
+                           "size": (os.path.getsize(p) if os.path.exists(p) else 0)}
+                          for p, k in removed[:20]]
+            else:
+                _d0, _r0 = _dd2.clean_dups(root2, by=by, keep=keep, dry=True)   # 先量
+                reclaim = 0
+                for p, _k in _r0:
+                    try:
+                        reclaim += os.path.getsize(p) if os.path.exists(p) else 0
+                    except Exception:
+                        pass
+                sample = [{"path": p, "kept": k,
+                           "size": (os.path.getsize(p) if os.path.exists(p) else 0)}
+                          for p, k in _r0[:20]]
+                dups, removed = _dd2.clean_dups(root2, by=by, keep=keep, dry=False)  # 再删
             # 真删时把删掉的路径记进任务中心，便于事后追查
             if not dry and removed:
                 try:
@@ -9179,7 +9206,8 @@ class Handler(BaseHTTPRequestHandler):
             return self._send(200, {
                 "dry": dry, "by": by, "keep": keep,
                 "groups": len(dups), "removed": len(removed),
-                "sample": [{"path": p, "kept": k} for p, k in removed[:20]],
+                "reclaim_bytes": reclaim,
+                "sample": sample,
             })
 
         # ---- 移除任务（同步删掉落盘记录，否则刷新后卡片会自己回来）----
