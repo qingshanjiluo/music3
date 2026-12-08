@@ -89,6 +89,44 @@ def clean_dups(root, by="name", keep="longest", dry=True):
     return dups, removed
 
 
+def clean_dups_in_dir(root, by="name", lose_sub="", dry=True):
+    """只淘汰「lose_sub 目录里」的重复副本，保留目录外那份。
+
+    与 clean_dups 的 keep 语义不同：这里由用户指定"哪个目录是副本仓库"，
+    该目录内的重复项一律判为待删；若某组的所有副本都在该目录内，
+    则退化为"只保留体积最大的一份"，避免把整组删光。
+    """
+    dups = find_dups(root, by=by)
+    loss = (lose_sub or "").replace("\\", os.sep).replace("/", os.sep)
+    lose_abs = os.path.abspath(os.path.join(root, loss))
+    if not lose_abs.endswith(os.sep):
+        lose_abs += os.sep
+    removed = []
+    for k, paths in dups:
+        inside, outside = [], []
+        for p in paths:
+            (inside if os.path.abspath(p).startswith(lose_abs) else outside).append(p)
+        if not inside:
+            continue
+        if outside:
+            keeper = sorted(outside, key=_keep_rank)[0]
+            losers = inside
+        else:
+            try:
+                inside_sorted = sorted(inside, key=lambda p: -os.path.getsize(p))
+            except Exception:
+                inside_sorted = sorted(inside)
+            keeper, losers = inside_sorted[0], inside_sorted[1:]
+        for p in losers:
+            removed.append((p, keeper))
+            if not dry:
+                try:
+                    os.remove(p)
+                except Exception:
+                    pass
+    return dups, removed
+
+
 def find_tmp(root):
     """找残留临时文件。"""
     out = []

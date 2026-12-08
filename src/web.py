@@ -1336,6 +1336,8 @@ body._nosplabel .mtspark-lastval{display:none}
     <label class="chk"><input type="radio" name="keep" value="longest" checked> 保留最大</label>
     <label class="chk"><input type="radio" name="keep" value="first"> 保留首个</label>
     <input type="text" id="dupsub" placeholder="限定子目录（可选，如 _归档_封存）" style="min-width:220px">
+    <input type="text" id="duplose" placeholder="淘汰目录（可选，只删这里的副本）" style="min-width:230px"
+           title="只删这个目录里的重复副本，保留该目录外的那份；全部副本都在该目录内时只留体积最大的一份">
     <button class="ghost sm" id="dupprev" onclick="dupPreview()" title="先预览要删哪些文件，不实际删除">清理重复（预览）</button>
     <button class="danger sm" id="dupgo" onclick="dupExecute()" style="display:none" title="按预览结果真正删除">确认删除</button>
     <button class="ghost sm" id="tmpprev" onclick="tmpPreview()" title="预览中断下载留下的 .tmp_/.dl_/.part">清理临时残留（预览）</button>
@@ -7275,16 +7277,20 @@ async function dupPreview(){
   $('#dupgo').disabled=true; $('#dupgo').style.display='none';
   try{
     const d=await (await fetch('/api/dup/clean',{method:'POST',headers:{'Content-Type':'application/json'},
-      body:JSON.stringify({by, keep, dry:true, sub:($('#dupsub')||{}).value||''})})).json();
+      body:JSON.stringify({by, keep, dry:true, sub:($('#dupsub')||{}).value||'',
+                           lose_sub:($('#duplose')||{}).value||''})})).json();
     if(d.error){ setMsg($('#dmsg'),'错误: '+d.error,'bad'); return; }
-    _dupPlan={by:d.by, keep:d.keep, cnt:d.removed, sub:($('#dupsub')||{}).value||''};
+    _dupPlan={by:d.by, keep:d.keep, cnt:d.removed, sub:($('#dupsub')||{}).value||'',
+              lose_sub:d.lose_sub||''};
     _dupSample = d.sample || [];
     _dupDrill = '';
     const gb = (d.reclaim_bytes||0)/1073741824;
     const mb = (d.reclaim_bytes||0)/1048576;
     const human = gb >= 1 ? gb.toFixed(2)+' GB' : mb.toFixed(1)+' MB';
     setMsg($('#dmsg'), d.removed
-      ? ('预览：将删除 '+d.removed+' 个重复文件，可回收 '+human+'（保留每组 1 份，优先 投稿 > 其他 > _归档_封存）')
+      ? ('预览：将删除 '+d.removed+' 个重复文件，可回收 '+human+
+         (d.lose_sub ? ('（淘汰目录 '+esc(d.lose_sub)+' 内的副本，保留目录外那份）')
+                     : '（保留每组 1 份，优先 投稿 > 其他 > _归档_封存）'))
       : '没有需要删除的重复文件', d.removed?'ok':'');
     $('#dlist').innerHTML = (d.sample||[]).length
       ? ((d.by_dir||[]).length ? (
@@ -7309,7 +7315,8 @@ async function dupExecute(){
   setMsg($('#dmsg'),'执行删除…');
   try{
     const d=await (await fetch('/api/dup/clean',{method:'POST',headers:{'Content-Type':'application/json'},
-      body:JSON.stringify({by:_dupPlan.by, keep:_dupPlan.keep, dry:false, sub:_dupPlan.sub})})).json();
+      body:JSON.stringify({by:_dupPlan.by, keep:_dupPlan.keep, dry:false,
+                           sub:_dupPlan.sub, lose_sub:_dupPlan.lose_sub})})).json();
     if(d.error){ setMsg($('#dmsg'),'错误: '+d.error,'bad'); return; }
     setMsg($('#dmsg'),'已删除 '+d.removed+' 个重复文件，正在重新扫描…','ok');
     _dupPlan=null; $('#dupgo').style.display='none';
@@ -9256,7 +9263,20 @@ class Handler(BaseHTTPRequestHandler):
                     return self._send(400, {"error": "sub outside library"})
                 root2 = cand
             # 统一一条路径：先取计划并量体积（真删后文件就没了），再按需执行删除
-            dups, plan_raw = _dd2.clean_dups(root2, by=by, keep=keep, dry=True)
+            lose_sub = str(body.get("lose_sub") or "").strip()
+            _runner = (_dd2.clean_dups_in_dir if lose_sub else _dd2.clean_dups)
+
+            def _run(do_dry):
+                if lose_sub:
+                    if not lose_sub:
+                        return [], []
+                    keep_abs = os.path.abspath(os.path.join(root2, library.norm_sub(lose_sub)))
+                    if not keep_abs.startswith(os.path.abspath(root2) + os.sep):
+                        return None
+                    return _dd2.clean_dups_in_dir(root2, by=by, lose_sub=lose_sub, dry=do_dry)
+                return _dd2.clean_dups(root2, by=by, keep=keep, dry=do_dry)
+
+            dups, plan_raw = _run(True)
             plan = []
             for p, k in plan_raw:
                 try:
@@ -9267,7 +9287,7 @@ class Handler(BaseHTTPRequestHandler):
             reclaim = sum(x[2] for x in plan)
             removed = plan_raw
             if not dry:
-                dups, removed = _dd2.clean_dups(root2, by=by, keep=keep, dry=False)
+                _d2, removed = _run(False)
             # 按「库内一级目录」聚合回收量：直接回答"哪个目录最该清"
             diragg = {}
             for p, _k, sz in plan:
@@ -9297,7 +9317,7 @@ class Handler(BaseHTTPRequestHandler):
                 except Exception:
                     pass
             return self._send(200, {
-                "dry": dry, "by": by, "keep": keep,
+                "dry": dry, "by": by, "keep": keep, "lose_sub": lose_sub,
                 "groups": len(dups), "removed": len(removed),
                 "reclaim_bytes": reclaim,
                 "by_dir": by_dir,
