@@ -585,6 +585,11 @@ body._nosplabel .mtspark-lastval{display:none}
 .grpact .n{font-size:12px;color:var(--dim)}
 .grpact .grpmv{padding:3px 9px;font-size:11.5px;border-radius:8px;white-space:nowrap}
 .salbum{font-size:13px;font-weight:700;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+/* 搜索行「本地已有 / 同名」标记 */
+.lb{display:inline-block;font-size:10.5px;line-height:1.5;padding:0 5px;border-radius:6px;
+  margin-left:6px;vertical-align:middle;font-weight:600;letter-spacing:.02em}
+.lbhave{background:rgba(47,79,68,.14);color:#2f4f44;border:1px solid rgba(47,79,68,.28)}
+.lbhave2{background:rgba(196,56,31,.10);color:#a8321c;border:1px solid rgba(196,56,31,.26);font-weight:500}
 .salbum.clickable{cursor:pointer;display:inline-flex;align-items:center;gap:6px;border-radius:6px;padding:1px 5px;margin-left:-5px;transition:background .15s,color .15s}
 .salbum.clickable:hover,.salbum.clickable:focus-visible{background:rgba(196,56,31,.09);color:var(--acc);outline:none}
 .salbum.clickable .albgo{font-size:11px;font-weight:500;color:var(--dim);opacity:.55;transition:opacity .15s}
@@ -2659,7 +2664,8 @@ function renderRows(rows, grouped){
     return;
   }
   if(grouped){
-    if(tbl){ tbl.style.display=''; if(cards) cards.hidden=true; }
+    if(tbl){ tbl.style.display=''; }
+    if(cards){ cards.hidden=true; cards.innerHTML=''; }   // 清掉上一次卡片的旧 DOM/旧徽标
     $('#tb').innerHTML = rows.map((t,i)=>{
       const tag = `<span class="gtag g-${t.type}">${TYPE_TAG[t.type]||''}</span>`;
       const isMV = t.type==='mv';
@@ -2676,19 +2682,20 @@ function renderRows(rows, grouped){
         <td>${i+1}</td><td>${score}</td>
         <td class="n">${fmtDur(t.duration)}</td>
         <td><span class="src ${srcCls(t.source)}">${t.source}</span></td>
-        <td>${tag}${esc(t.title)}<div class="n">${esc(t.artists||'-')}${t.bvid?' · '+esc(t.bvid):''}</div></td>
+        <td>${tag}<span class="stitle">${esc(t.title)}</span><div class="n">${esc(t.artists||'-')}${t.bvid?' · '+esc(t.bvid):''}</div></td>
         <td class="rowops">${pv}${fv}${btn}</td></tr>`;
     }).join('');
     $$('#tb .rsel').forEach(c=>c.onchange=()=>markPick(c));
   } else {
     /* 歌曲卡片 */
     if(tbl) tbl.style.display='none';
+    { const _tb=$('#tb'); if(_tb) _tb.innerHTML=''; }   // 只清 tbody（清 table.innerHTML 会把 #tb 本身删掉）
     if(cards){ cards.hidden=false; cards.innerHTML = rows.map((t,i)=>{
       const score = (t.score===null||t.score===undefined) ? ''
         : `<span class="sc ${scCls(t.score)}">${Number(t.score).toFixed(2)}</span>`;
       const cover = t.cover_url ? `<img src="${esc(t.cover_url)}" loading="lazy" alt="">` : `<div class="scovph">♪</div>`;
       const album = t.album ? ` · ${esc(t.album)}` : '';
-      return `<div class="scard">
+      return `<div class="scard" data-i="${i}">
         <div class="scov">${cover}</div>
         <div class="scardbody">
           <div class="scardtitle">${esc(t.title)}${score}</div>
@@ -2703,6 +2710,31 @@ function renderRows(rows, grouped){
       </div>`;
     }).join(''); }
   }
+  _markLocal(rows);      // 异步打「已有/同名」标记（不阻塞渲染）
+}
+/* 搜索结果标注「本地已有 / 同名」：渲染后异步打标，不阻塞列表出现 */
+let _markSeq = 0;
+async function _markLocal(rows){
+  if(!rows || !rows.length) return;
+  const seq = ++_markSeq;
+  try{
+    const items = rows.map(t=>({title:t.title||'', artists:t.artists||''}));
+    const d = await (await fetch('/api/haslocal', {method:'POST',
+      headers:{'Content-Type':'application/json'}, body: JSON.stringify({items})})).json();
+    if(seq !== _markSeq || !d || !d.hit_full) return;   // 期间又搜了新的，丢弃旧结果
+    rows.forEach((t,i)=>{
+      const full = d.hit_full[i], onlyTitle = d.hit_title && d.hit_title[i] && !full;
+      if(!full && !onlyTitle) return;
+      const host = document.querySelector('#r'+i+' .stitle')
+                || document.querySelector('#scards .scard[data-i="'+i+'"] .scardtitle');
+      if(!host || host.querySelector('.lb')) return;
+      const b = document.createElement('span');
+      b.className = 'lb ' + (full ? 'lbhave' : 'lbhave2');
+      b.textContent = full ? '已有' : '同名';
+      b.title = full ? '曲库里已有这首歌（歌手+歌名都匹配）' : '曲库里有同名歌曲（歌手不同）';
+      host.appendChild(b);
+    });
+  }catch(e){ /* 打标失败不影响搜索 */ }
 }
 function markPick(c){
   const tr = document.getElementById('r'+c.dataset.i);
@@ -8327,6 +8359,30 @@ class Handler(BaseHTTPRequestHandler):
 
             _th.Thread(target=_auto, daemon=True).start()
             return self._send(200, {"job_id": jid, "total": len(items)})
+
+        # ---- 搜索结果「本地已有」标注 ----
+        if u.path == "/api/haslocal":
+            from . import library as _lib9
+
+            items = body.get("items")
+            if not isinstance(items, list) or not items:
+                return self._send(400, {"error": "items required"})
+            idx = _lib9.load_index(library.DEFAULT_ROOT) or {}
+            titles = set()
+            for _k in idx:
+                if "|" in _k:
+                    titles.add(_k.split("|", 1)[1])
+            hit_full, hit_title = [], []
+            for it in items[:400]:
+                t = str(it.get("title") or "")
+                a = str(it.get("artists") or "")
+                nt = _lib9.norm(t)
+                k = _lib9.norm(a)[:12] + "|" + nt
+                f = bool(nt) and (k in idx)
+                hit_full.append(f)
+                hit_title.append(bool(nt) and (not f) and (nt in titles))
+            return self._send(200, {"hit_full": hit_full, "hit_title": hit_title,
+                                    "total_local": len(idx)})
 
         # ---- 曲库批量删除（POST：GET 传多路径会撞 URL 长度限制）----
         if u.path == "/api/track/delete":

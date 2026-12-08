@@ -8108,3 +8108,36 @@ maxmb=2 → 全部 ≤2MB
 **修法**：`_lfApply` 在 `openDir` 完成后才写「筛选后 N 首」，E2E 改为 `wait_for_function(/筛选后|没有符合筛选/)` 再断言。
 **纪律**：凡是「点按钮 → 异步重载列表」的场景，断言前必须等一个**由重载完成才写入的标记**（消息文本/计数），不能靠固定 sleep。
 
+---
+
+## 搜索结果标注「本地已有 / 同名」
+
+5188 首的曲库里，同一首歌往往已经下过了，但搜索页看不出来，容易重复下载。
+
+### 实现
+| 层 | 内容 |
+|---|---|
+| 后端 | `POST /api/haslocal {items:[{title,artists}]}`。用 `library.load_index()`（`.music3_index.json`，缺失则回退 `scan()`）建索引，键就是现有去重键 `norm(artist)[:12] + "|" + norm(title)`。返回两列：`hit_full`（歌手+歌名全匹配）、`hit_title`（仅歌名同名，歌手不同），外加 `total_local` |
+| 前端 | `renderRows()` 末尾异步调 `_markLocal(rows)`：POST 当前页行 → 给命中行插入徽标（绿色「已有」/ 红色「同名」），表格走 `#r{i} .stitle`、卡片走 `#scards .scard[data-i="i"] .scardtitle` |
+| 竞态防护 | `_markSeq` 自增序号，回包时若序号已变（用户又搜了新词）就丢弃，防止旧结果标到新列表上 |
+| 不阻塞 | 打标是渲染后的 async 请求，列表先出来，徽标后到；失败静默不影响搜索 |
+
+表格行的标题原本是裸文本，本轮包成 `<span class="stitle">` 作为打标锚点；卡片加 `data-i` 序号。
+
+### 顺带修：切换视图时隐藏容器的旧 DOM 未清空
+`renderRows` 切到卡片时只 `tbl.style.display='none'`，表格里的旧行（含旧徽标）仍留在 DOM；切回表格同理。这会导致：
+- 隐藏容器里堆积上千个旧节点（内存与无障碍噪音）
+- 任何 `document.querySelectorAll('.lb')` 统计都会把隐藏的旧徽标算进来
+
+**修法**：切卡片时清 `#tb`(tbody) 的 innerHTML，切表格时清 `#scards` 的 innerHTML。
+⚠️ 注意不能清 `table.innerHTML` —— `#tb` 本身就是 table 里的 tbody，清 table 会把 `#tb` 一起删掉，下一句 `$('#tb').innerHTML=…` 就报 `Cannot set properties of null`（实测踩到）。
+
+### 验收
+**API**：`{"title":"晴天","artists":"周杰伦"}` → `hit_full=True`；`zzzz不存在的歌` → `hit_full=False, hit_title=False`；`total_local=1794`
+**UI E2E**：搜「晴天 周杰伦」→ 卡片徽标 **9 个，其中「已有」1 个**（正是本地那首）；切表格视图同样 **9/1**；`tbRows` 切换后为 0（旧行确实被清）；console 0；CSS 440/440
+截图 `docs/shots/search_local_badge.png`
+
+### 测试坑：负向用例的假设错了
+我原断言「搜胡编词应 0 徽标」，实测 1 个 —— 因为 QQ/网易对垃圾词**仍返回 15 条模糊结果**，其中一条标题恰好与本地某首同名，标「同名」是**正确**行为。
+改成断言「垃圾词下 `已有`(全匹配) = 0」，这才是真正要守的线。**教训：写负向断言前，先确认被测系统对无效输入的既定行为，别把合理降级当失败。**
+
