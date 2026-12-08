@@ -7247,7 +7247,13 @@ async function dupPreview(){
       ? ('预览：将删除 '+d.removed+' 个重复文件，可回收 '+human+'（保留每组 1 份，优先 投稿 > 其他 > _归档_封存）')
       : '没有需要删除的重复文件', d.removed?'ok':'');
     $('#dlist').innerHTML = (d.sample||[]).length
-      ? (d.sample||[]).map(x=>`<div class="jobcard"><div class="mono" style="color:var(--bad)">DEL ${esc(x.path)}`+
+      ? ((d.by_dir||[]).length ? (
+          '<div class="statcard" style="margin-bottom:10px"><div class="k">按目录可回收（前 10）</div>' +
+          '<table style="width:100%;font-size:12px"><tbody>' +
+          (d.by_dir||[]).map(x=>`<tr><td>${esc(x.dir)}</td><td class="n">${x.count} 个</td>`+
+            `<td class="n">${_human(x.bytes)}</td></tr>`).join('') +
+          '</tbody></table></div>') : '')
+        + (d.sample||[]).map(x=>`<div class="jobcard"><div class="mono" style="color:var(--bad)">DEL ${esc(x.path)}`+
           `${x.size?(' <span style="color:var(--dim)">('+(x.size/1048576).toFixed(1)+' MB)</span>'):''}</div>`+
           `<div class="mono" style="padding-left:12px;color:var(--dim)">保留 ${esc(x.kept)}</div></div>`).join('')
       : emptyBox('✓','没有可删的重复文件','换比对方式或先「扫描重复」看看','');
@@ -9209,30 +9215,35 @@ class Handler(BaseHTTPRequestHandler):
                 if not sub or not cand.startswith(os.path.abspath(root2) + os.sep):
                     return self._send(400, {"error": "sub outside library"})
                 root2 = cand
-            # 回收空间：真删之后文件就没了，所以**先量再删**。
-            if dry:
-                dups, removed = _dd2.clean_dups(root2, by=by, keep=keep, dry=True)
-                reclaim = 0
-                for p, _k in removed:
-                    try:
-                        reclaim += os.path.getsize(p) if os.path.exists(p) else 0
-                    except Exception:
-                        pass
-                sample = [{"path": p, "kept": k,
-                           "size": (os.path.getsize(p) if os.path.exists(p) else 0)}
-                          for p, k in removed[:20]]
-            else:
-                _d0, _r0 = _dd2.clean_dups(root2, by=by, keep=keep, dry=True)   # 先量
-                reclaim = 0
-                for p, _k in _r0:
-                    try:
-                        reclaim += os.path.getsize(p) if os.path.exists(p) else 0
-                    except Exception:
-                        pass
-                sample = [{"path": p, "kept": k,
-                           "size": (os.path.getsize(p) if os.path.exists(p) else 0)}
-                          for p, k in _r0[:20]]
-                dups, removed = _dd2.clean_dups(root2, by=by, keep=keep, dry=False)  # 再删
+            # 统一一条路径：先取计划并量体积（真删后文件就没了），再按需执行删除
+            dups, plan_raw = _dd2.clean_dups(root2, by=by, keep=keep, dry=True)
+            plan = []
+            for p, k in plan_raw:
+                try:
+                    sz = os.path.getsize(p) if os.path.exists(p) else 0
+                except Exception:
+                    sz = 0
+                plan.append((p, k, sz))
+            reclaim = sum(x[2] for x in plan)
+            removed = plan_raw
+            if not dry:
+                dups, removed = _dd2.clean_dups(root2, by=by, keep=keep, dry=False)
+            # 按「库内一级目录」聚合回收量：直接回答"哪个目录最该清"
+            diragg = {}
+            for p, _k, sz in plan:
+                try:
+                    rel = os.path.relpath(p, root2).replace("\\", "/")
+                except Exception:
+                    rel = p
+                # 取「二级目录」作为聚合粒度：一级目录往往只有一个（如 _归档_封存），
+                # 二级才能看出「整理后分类 / SD卡版 / 根目录」哪个最占地方
+                segs = [x for x in rel.split("/") if x]
+                top = "/".join(segs[:2]) if len(segs) >= 3 else (segs[0] if segs else "(库根)")
+                d = diragg.setdefault(top, {"dir": top, "count": 0, "bytes": 0})
+                d["count"] += 1
+                d["bytes"] += sz
+            by_dir = sorted(diragg.values(), key=lambda x: -x["bytes"])[:10]
+            sample = [{"path": p, "kept": k, "size": sz} for p, k, sz in plan[:20]]
             # 真删时把删掉的路径记进任务中心，便于事后追查
             if not dry and removed:
                 try:
@@ -9249,6 +9260,7 @@ class Handler(BaseHTTPRequestHandler):
                 "dry": dry, "by": by, "keep": keep,
                 "groups": len(dups), "removed": len(removed),
                 "reclaim_bytes": reclaim,
+                "by_dir": by_dir,
                 "sample": sample,
             })
 
