@@ -650,6 +650,8 @@ body._nosplabel .mtspark-lastval{display:none}
 .upvidtitle{font-size:11.5px;font-weight:600;line-height:1.35;display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;overflow:hidden}
 .upvidmeta{font-size:10.5px;color:var(--dim)}
 .upvidops{display:flex;align-items:center;gap:5px;margin-top:2px}
+.upvidops .upvpick{width:14px;height:14px;margin:0 1px 0 0;cursor:pointer;flex:0 0 auto;accent-color:#b03a2e}
+.upvid.on{border-color:var(--fg);box-shadow:inset 0 0 0 1px var(--fg)}
 @media (max-width:760px){.singerbox{width:92vw;height:82vh}.upvids{grid-template-columns:repeat(auto-fill,minmax(140px,1fr))}}
 /* 通用搜索筛选行（分数/来源/排序） */
 #sfilter{gap:8px}
@@ -2479,6 +2481,7 @@ async function upOpen(mid, name){
             <div class="upvidtitle" title="${esc(t.title)}">${esc(t.title)}</div>
             <div class="upvidmeta">${fmtDur(t.duration)}${play}</div>
             <div class="upvidops">
+              <input type="checkbox" class="upvpick" data-bvid="${esc(t.bvid||'')}" onchange="upvSync()" aria-label="选择该视频">
               <button class="ghost sm" onclick="dlMVByBvid('${esc(t.bvid||'').replace(/'/g,"\\'")}','${esc(t.title||'').replace(/'/g,"\\'")}','${esc(t.author||'').replace(/'/g,"\\'")}')" title="下载该视频为 MV">下载</button>
               <a class="ghost sm" href="${esc(t.page_url||'#')}" target="_blank" rel="noopener" title="打开B站页面">B站</a>
               <button class="ghost sm" onclick="mvPreview('${esc(t.bvid||'').replace(/'/g,"\\'")}')" title="在线预览">预览</button>
@@ -2490,15 +2493,41 @@ async function upOpen(mid, name){
     });
     groups.innerHTML=html;
     cntEl.textContent=items.length+' 个视频 · '+gmap.size+' 个时段';
-    if(acts) acts.innerHTML=`<button class="ghost sm" onclick="upDlAll()" title="把该 UP 主全部视频下载为 MV">全部下载MV</button>`;
+    cntEl.dataset.base = cntEl.textContent;      // upvSync 会在后面追加「已选 N」
+    if(acts) acts.innerHTML=
+      `<button class="ghost sm" onclick="upvAll(true)" title="选中当前列表全部视频">全选</button>` +
+      `<button class="ghost sm" onclick="upvAll(false)" title="取消全部选择">全不选</button>` +
+      `<button class="ghost sm" id="updlsel" onclick="upDlSel()" disabled title="只下载勾选的视频">下载选中(0)</button>` +
+      `<button class="ghost sm" onclick="upDlAll()" title="把该 UP 主全部视频下载为 MV">全部下载MV</button>`;
+    upvSync();
   }catch(e){setMsg($('#msg'),'加载失败: '+e,'bad');}
 }
-/* UP 主合集：把当前 UP 主全部视频批量下载为 MV（后端 act=playlist 一次提交） */
-async function upDlAll(){
-  const bvids=(_upVideos||[]).map(t=>t.bvid).filter(Boolean);
+/* UP 主视频：勾选部分 / 全部批量下载为 MV（后端 act=playlist 一次提交） */
+function upvPicked(){
+  return Array.from(document.querySelectorAll('#singergroups .upvpick:checked'))
+              .map(c=>c.dataset.bvid).filter(Boolean);
+}
+function upvSync(){
+  const n = upvPicked().length;
+  const b = $('#updlsel');
+  if(b){ b.disabled = (n===0); b.textContent = '下载选中(' + n + ')'; }
+  document.querySelectorAll('#singergroups .upvid').forEach(v=>{
+    const c = v.querySelector('.upvpick');
+    v.classList.toggle('on', !!(c && c.checked));
+  });
+  const cnt = $('#singercount');
+  if(cnt && cnt.dataset.base){
+    cnt.textContent = cnt.dataset.base + (n ? (' · 已选 ' + n) : '');
+  }
+}
+function upvAll(on){
+  document.querySelectorAll('#singergroups .upvpick').forEach(c=>{ c.checked = !!on; });
+  upvSync();
+}
+async function _upDl(bvids, what){
   if(!bvids.length){ setMsg($('#msg'),'没有可下载的视频','bad'); return; }
-  if(!confirm('下载该 UP 主 '+bvids.length+' 个视频为 MV（存 投稿/B站）？')) return;
-  setMsg($('#msg'),'启动合集下载 '+bvids.length+' 个视频 …');
+  if(!confirm('下载' + what + ' ' + bvids.length + ' 个视频为 MV（存 投稿/B站）？')) return;
+  setMsg($('#msg'),'启动下载 ' + bvids.length + ' 个视频 …');
   try{
     const u=new URL('/api/mv',location.origin);
     u.searchParams.set('act','playlist');
@@ -2508,8 +2537,14 @@ async function upDlAll(){
     if(d.error){ setMsg($('#msg'),'错误: '+d.error,'bad'); return; }
     setTab('q');
     if(typeof subscribe==='function') subscribe(d.job_id, d.total||bvids.length);
-    setMsg($('#msg'),'合集下载已启动：'+(d.total||bvids.length)+' 个视频，进度见「批量」页');
+    setMsg($('#msg'),'已启动：'+(d.total||bvids.length)+' 个视频，进度见「批量」页');
   }catch(e){ setMsg($('#msg'),'失败: '+e,'bad'); }
+}
+async function upDlSel(){
+  await _upDl(upvPicked(), '选中');
+}
+async function upDlAll(){
+  await _upDl((_upVideos||[]).map(t=>t.bvid).filter(Boolean), '该 UP 主全部');
 }
 /* UP 主视频在线预览：复用 MV 浮层 */
 async function mvPreview(bvid){
@@ -6918,7 +6953,11 @@ async function restoreJobs(force){
       n++;
     });
     _jobsRestored = true;
-    if(n) setMsg($('#msg'), '已载入最近 ' + n + ' 个任务（失败的卡片可点「重试失败」）', 'ok');
+    /* 只在这条消息还是空的时候提示，别覆盖「已启动下载…」这类更要紧的反馈 */
+    const msgEl = $('#msg');
+    if(n && msgEl && !(msgEl.textContent||'').trim()){
+      setMsg(msgEl, '已载入最近 ' + n + ' 个任务（失败的卡片可点「重试失败」）', 'ok');
+    }
   }catch(e){ /* 恢复失败不影响新建任务 */ }
 }
 function subscribe(jid, total, keywords){
