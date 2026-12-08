@@ -3989,11 +3989,13 @@ async function stTable(){
   }catch(e){}
 }
 function stSetTab(t){ stTab=t; stLoad(); }
-/* 曲库分布的范围切换（全部 / 投稿 / 归档） */
+/* 曲库分布的范围切换（全部 / 投稿 / 归档），选择记进 localStorage */
 function stLibScope(sub){
   window._stScope = sub || '';
+  try{ localStorage.setItem('m3_stscope', window._stScope); }catch(e){}
   stLib();
 }
+try{ window._stScope = localStorage.getItem('m3_stscope') || ''; }catch(e){ window._stScope=''; }
 /* 曲库分布里点目录 → 切到曲库页并打开该子目录 */
 function stGoDir(sub){
   setTab('b');

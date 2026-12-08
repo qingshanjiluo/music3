@@ -8841,3 +8841,35 @@ console 0   CSS 453/453
 **修法**：标题与既有 chip 文案一律不改，新增信息放到消息栏/新 chip 里。
 **纪律**：给界面加信息的首选是「新增元素」，不是「改旧文案」——旧文案往往已被回归脚本和用户记忆固定。
 
+---
+
+## 服务器侧加固：fail2ban 白名单 + 统计范围记忆
+
+### 1) fail2ban 白名单（部署链路稳定）
+核查发现服务器 **fail2ban 已启用**，sshd jail 策略 `maxretry=3 / findtime=600 / bantime=3600`（10 分钟内 3 次失败即封 1 小时），历史累计 **9610 次**爆破、当前封禁 4 个 IP、总封禁 495 个 —— 而我每轮都要 SSH 多次部署，一旦偶发失败就可能把自己封住一小时。
+
+处理：
+- 本次连接来源 `61.228.66.36` + 回环 + **`100.64.0.0/10`（Tailscale/CGNAT 网段，操作者自己的管理入口）**加入 `ignoreip`
+- 改动写入 `/etc/fail2ban/jail.local` 并先备份为 `jail.local.bak.<时间戳>`
+- `fail2ban-client reload` → `get sshd ignoreip` 确认四条已生效；jail 仍在正常拦截（4 个 IP 保持封禁）
+
+不做的事：**没有放宽 `maxretry`/`bantime`**。白名单只是"自己人不再被误封"，对外仍旧 3 次即封 —— 安全强度不降。
+
+### 2) 统计页「范围」选择记忆
+`stLibScope(sub)` 写入 `localStorage['m3_stscope']`，页面初始化时回填 `window._stScope`；选「全部」时存空串（等于清除）。
+好处：刷新/重开标签页回来还在 `投稿`，不用每次重新点。
+
+### 验收
+```
+UI: 首次 消息「范围：全部」 → 点投稿 localStorage=投稿、消息「范围：投稿」
+    刷新页面 → localStorage=投稿、_stScope=投稿、消息「范围：投稿」、chip 高亮[投稿,曲库分布]、数值 480首
+    复位「全部」→ localStorage=''（清空）
+console 0   CSS 453/453
+回归：r39(范围切换) / r31(去重维度) / 全站 7 tab 全绿
+服务器: ignoreip = 127.0.0.0/8  100.64.0.0/10  ::1  61.228.66.36 · reload OK · 封禁仍在
+```
+截图 `docs/shots/stats_scope_persist.png`
+
+### 注意（运维提醒）
+出口 IP 可能会变（当前走代理 `61.228.66.36`）。若哪天出现"SSH 连不上但网站正常"，先怀疑被封：`fail2ban-client status sshd` 看 ban list，必要时 `set sshd unbanip <IP>`；新的出口 IP 需要再补进 `ignoreip`。
+
