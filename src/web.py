@@ -659,6 +659,10 @@ body._nosplabel .mtspark-lastval{display:none}
 .minitrack{display:inline-block;width:58px;height:7px;border-radius:4px;
   background:rgba(47,79,68,.12);vertical-align:middle;overflow:hidden}
 .miniba{display:block;height:100%;border-radius:4px;background:var(--acc);opacity:.75}
+/* 清理页「按目录可回收」可点行 */
+.dirtable .dirdrill{cursor:pointer}
+.dirtable .dirdrill:hover td{background:rgba(47,79,68,.06)}
+.dirtable .dirdrill.on td{background:rgba(176,58,46,.08);font-weight:600}
 /* 曲库分布里可点击的目录名 */
 .dirlink{color:var(--fg);text-decoration:none;border-bottom:1px dashed rgba(47,79,68,.45);cursor:pointer}
 .dirlink:hover{color:var(--acc);border-bottom-color:var(--acc)}
@@ -7230,6 +7234,40 @@ function jobRemove(jid){
 $('#dlist').innerHTML=emptyBox('⌕','还没扫描','选一种比对方式 → 点「扫描重复」','会找出重复组与临时残留文件，删除前先预览');
 /* 重复清理：先预览（dry）→ 再确认执行；保留优先级 投稿 > 其他 > _归档_封存(由后端 dedup._keep_rank 决定) */
 let _dupPlan = null;
+let _dupSample = [];      /* 最近一次预览的明细（最多 200 条），供按目录过滤 */
+let _dupDrill = '';       /* 当前"只看这个目录"的过滤值；空=全部 */
+function _dupRowsHtml(sample){
+  const list = _dupDrill
+    ? sample.filter(x=>String(x.path||'').replace(/\\/g,'/').indexOf('/'+_dupDrill+'/')>=0)
+    : sample;
+  if(!list.length) return '<div class="jobcard"><div class="mono">该目录没有可删明细</div></div>';
+  return list.map(x=>`<div class="jobcard"><div class="mono" style="color:var(--bad)">DEL ${esc(x.path)}`+
+    `${x.size?(' <span style="color:var(--dim)">('+(x.size/1048576).toFixed(1)+' MB)</span>'):''}</div>`+
+    `<div class="mono" style="padding-left:12px;color:var(--dim)">保留 ${esc(x.kept)}</div></div>`).join('');
+}
+function dupDrill(dir){
+  _dupDrill = (_dupDrill===dir) ? '' : dir;   // 再点一次取消
+  if(!_dupSample.length){ return; }
+  // 只重画明细与表头高亮，不重新请求接口（删除计划保持不变）
+  const box=$('#dlist');
+  const table=$('#dlist table.dirtable');
+  if(table){
+    table.querySelectorAll('.dirdrill').forEach(tr=>{
+      tr.classList.toggle('on', tr.querySelector('td').textContent === _dupDrill && !!_dupDrill);
+    });
+  }
+  const hint = box.querySelector('.msg');
+  if(hint) hint.remove();
+  if(_dupDrill){
+    const div=document.createElement('div');
+    div.className='msg'; div.style.marginBottom='8px';
+    div.innerHTML='只看 <b>'+esc(_dupDrill)+'</b> 的明细 · <a href="javascript:void(0)" onclick="dupDrill(\'\')">显示全部</a>';
+    box.appendChild(div);
+  }
+  // 明细区：表与空提示之后的所有 .jobcard 重建
+  box.querySelectorAll('.jobcard').forEach(e=>e.remove());
+  box.insertAdjacentHTML('beforeend', _dupRowsHtml(_dupSample));
+}
 async function dupPreview(){
   const by=document.querySelector('input[name=by]:checked').value;
   const keep=(document.querySelector('input[name=keep]:checked')||{value:'longest'}).value;
@@ -7240,6 +7278,8 @@ async function dupPreview(){
       body:JSON.stringify({by, keep, dry:true, sub:($('#dupsub')||{}).value||''})})).json();
     if(d.error){ setMsg($('#dmsg'),'错误: '+d.error,'bad'); return; }
     _dupPlan={by:d.by, keep:d.keep, cnt:d.removed, sub:($('#dupsub')||{}).value||''};
+    _dupSample = d.sample || [];
+    _dupDrill = '';
     const gb = (d.reclaim_bytes||0)/1073741824;
     const mb = (d.reclaim_bytes||0)/1048576;
     const human = gb >= 1 ? gb.toFixed(2)+' GB' : mb.toFixed(1)+' MB';
@@ -7248,14 +7288,14 @@ async function dupPreview(){
       : '没有需要删除的重复文件', d.removed?'ok':'');
     $('#dlist').innerHTML = (d.sample||[]).length
       ? ((d.by_dir||[]).length ? (
-          '<div class="statcard" style="margin-bottom:10px"><div class="k">按目录可回收（前 10）</div>' +
-          '<table style="width:100%;font-size:12px"><tbody>' +
-          (d.by_dir||[]).map(x=>`<tr><td>${esc(x.dir)}</td><td class="n">${x.count} 个</td>`+
+          '<div class="statcard" style="margin-bottom:10px"><div class="k">按目录可回收（前 10）· 点目录只看该目录的明细</div>' +
+          '<table class="dirtable" style="width:100%;font-size:12px"><tbody>' +
+          (d.by_dir||[]).map(x=>`<tr class="dirdrill${_dupDrill===x.dir?' on':''}" onclick="dupDrill('${esc(x.dir).replace(/'/g,"\\'")}')" title="只看该目录会删哪些文件（不改变删除范围）">`+
+            `<td>${esc(x.dir)}</td><td class="n">${x.count} 个</td>`+
             `<td class="n">${_human(x.bytes)}</td></tr>`).join('') +
           '</tbody></table></div>') : '')
-        + (d.sample||[]).map(x=>`<div class="jobcard"><div class="mono" style="color:var(--bad)">DEL ${esc(x.path)}`+
-          `${x.size?(' <span style="color:var(--dim)">('+(x.size/1048576).toFixed(1)+' MB)</span>'):''}</div>`+
-          `<div class="mono" style="padding-left:12px;color:var(--dim)">保留 ${esc(x.kept)}</div></div>`).join('')
+        + (_dupDrill ? `<div class="msg" style="margin-bottom:8px">只看 <b>${esc(_dupDrill)}</b> 的明细 · <a href="javascript:void(0)" onclick="dupDrill('')">显示全部</a></div>` : '')
+        + _dupRowsHtml(d.sample||[])
       : emptyBox('✓','没有可删的重复文件','换比对方式或先「扫描重复」看看','');
     if(d.removed){
       const b=$('#dupgo'); b.style.display=''; b.disabled=false;
@@ -9243,7 +9283,7 @@ class Handler(BaseHTTPRequestHandler):
                 d["count"] += 1
                 d["bytes"] += sz
             by_dir = sorted(diragg.values(), key=lambda x: -x["bytes"])[:10]
-            sample = [{"path": p, "kept": k, "size": sz} for p, k, sz in plan[:20]]
+            sample = [{"path": p, "kept": k, "size": sz} for p, k, sz in plan[:200]]
             # 真删时把删掉的路径记进任务中心，便于事后追查
             if not dry and removed:
                 try:
