@@ -1334,6 +1334,8 @@ body._nosplabel .mtspark-lastval{display:none}
     <input type="text" id="dupsub" placeholder="限定子目录（可选，如 _归档_封存）" style="min-width:220px">
     <button class="ghost sm" id="dupprev" onclick="dupPreview()" title="先预览要删哪些文件，不实际删除">清理重复（预览）</button>
     <button class="danger sm" id="dupgo" onclick="dupExecute()" style="display:none" title="按预览结果真正删除">确认删除</button>
+    <button class="ghost sm" id="tmpprev" onclick="tmpPreview()" title="预览中断下载留下的 .tmp_/.dl_/.part">清理临时残留（预览）</button>
+    <button class="danger sm" id="tmpgo" onclick="tmpExecute()" style="display:none">确认删临时文件</button>
   </div>
   <div class="msg" id="dmsg" role="status" aria-live="polite"></div>
   <div id="dlist"></div>
@@ -7268,6 +7270,46 @@ async function dupExecute(){
     setTimeout(()=>$('#scan').click(), 600);
   }catch(e){ setMsg($('#dmsg'),'删除失败: '+e,'bad'); }
 }
+/* 临时残留（.tmp_/.dl_/.part）清理：与重复清理同款 预览 → 确认 */
+let _tmpPlan = null;
+function _human(bytes){
+  const gb=(bytes||0)/1073741824, mb=(bytes||0)/1048576;
+  return gb>=1 ? (gb.toFixed(2)+' GB') : (mb.toFixed(1)+' MB');
+}
+async function tmpPreview(){
+  setMsg($('#dmsg'),'预览临时残留…');
+  $('#tmpgo').style.display='none'; $('#tmpgo').disabled=true;
+  try{
+    const d=await (await fetch('/api/dup/clean-tmp',{method:'POST',headers:{'Content-Type':'application/json'},
+      body:JSON.stringify({dry:true, sub:($('#dupsub')||{}).value||''})})).json();
+    if(d.error){ setMsg($('#dmsg'),'错误: '+d.error,'bad'); return; }
+    _tmpPlan={cnt:d.count, sub:($('#dupsub')||{}).value||''};
+    setMsg($('#dmsg'), d.count
+      ? ('预览：将删除 '+d.count+' 个临时残留文件（.tmp_/.dl_/.part），可回收 '+_human(d.reclaim_bytes))
+      : '没有临时残留文件', d.count?'ok':'');
+    $('#dlist').innerHTML = (d.sample||[]).length
+      ? (d.sample||[]).map(x=>`<div class="jobcard"><div class="mono" style="color:var(--bad)">DEL ${esc(x.path)}`+
+          `${x.size?(' <span style="color:var(--dim)">('+(x.size/1048576).toFixed(1)+' MB)</span>'):''}</div></div>`).join('')
+      : emptyBox('✓','没有临时残留','下载中断才会留下 .tmp_/.dl_/.part，正常情况这里是空的','');
+    if(d.count){
+      const b=$('#tmpgo'); b.style.display=''; b.disabled=false;
+      b.textContent='确认删除这 '+d.count+' 个临时文件（回收 '+_human(d.reclaim_bytes)+'）';
+    }
+  }catch(e){ setMsg($('#dmsg'),'预览失败: '+e,'bad'); }
+}
+async function tmpExecute(){
+  if(!_tmpPlan || !_tmpPlan.cnt){ setMsg($('#dmsg'),'请先预览','bad'); return; }
+  if(!confirm('确定删除 '+_tmpPlan.cnt+' 个临时残留文件？删除不可恢复。')) return;
+  setMsg($('#dmsg'),'执行删除…');
+  try{
+    const d=await (await fetch('/api/dup/clean-tmp',{method:'POST',headers:{'Content-Type':'application/json'},
+      body:JSON.stringify({dry:false, sub:_tmpPlan.sub})})).json();
+    if(d.error){ setMsg($('#dmsg'),'错误: '+d.error,'bad'); return; }
+    setMsg($('#dmsg'),'已删除 '+(d.removed||0)+' 个临时文件，正在重新扫描…','ok');
+    _tmpPlan=null; $('#tmpgo').style.display='none';
+    setTimeout(()=>$('#scan').click(), 600);
+  }catch(e){ setMsg($('#dmsg'),'删除失败: '+e,'bad'); }
+}
 $('#scan').onclick=async()=>{
   const by=document.querySelector('input[name=by]:checked').value;
   setMsg($('#dmsg'),'扫描中…'); $('#dlist').innerHTML='';
@@ -9208,6 +9250,45 @@ class Handler(BaseHTTPRequestHandler):
                 "groups": len(dups), "removed": len(removed),
                 "reclaim_bytes": reclaim,
                 "sample": sample,
+            })
+
+        # ---- 临时残留（.tmp_/.dl_/.part）清理：同样先预览再确认 ----
+        if u.path == "/api/dup/clean-tmp":
+            from . import dedup as _dd3
+
+            dry = bool(body.get("dry", True))
+            root3 = library.DEFAULT_ROOT
+            if body.get("sub"):
+                sub3 = library.norm_sub(body.get("sub"))
+                cand3 = os.path.abspath(os.path.join(root3, sub3))
+                if not sub3 or not cand3.startswith(os.path.abspath(root3) + os.sep):
+                    return self._send(400, {"error": "sub outside library"})
+                root3 = cand3
+            found = _dd3.find_tmp(root3)
+            reclaim, sample = 0, []
+            for p in found:
+                try:
+                    sz = os.path.getsize(p)
+                except Exception:
+                    sz = 0
+                reclaim += sz
+                if len(sample) < 20:
+                    sample.append({"path": p, "size": sz})
+            removed_n = 0
+            if not dry and found:
+                removed_n = len(_dd3.clean_tmp(root3, dry=False))
+                try:
+                    from . import jobs as _jm10
+
+                    jid = _jm10.create("tmp-clean", total=removed_n, meta={"sub": body.get("sub") or ""})
+                    for it in sample:
+                        _jm10.log(jid, "[DEL] %s" % it["path"], ok=1, done=1)
+                    _jm10.finish(jid, "done")
+                except Exception:
+                    pass
+            return self._send(200, {
+                "dry": dry, "count": len(found), "removed": (0 if dry else removed_n),
+                "reclaim_bytes": reclaim, "sample": sample,
             })
 
         # ---- 移除任务（同步删掉落盘记录，否则刷新后卡片会自己回来）----
