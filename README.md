@@ -9257,3 +9257,34 @@ console 0   gate ALL GREEN   曲库守卫 5311 → 5311 零增删改   历史记
 ```
 截图 `docs/shots/history_filter.png`
 
+---
+
+## 一条命令跑完一轮验收：`tests/run_all.py`
+
+前面几轮陆续加了 `gate.py`（静态门禁）、`guard_library.py`（曲库守卫）、若干 E2E，但每轮要手工敲 5~7 条命令 —— 漏跑一次就漏掉一个回归。
+
+### 顺序（失败即中止，并给出单条重跑命令）
+```
+0) 服务可达性   GET /login 探 90s；不可达直接停，不把环境故障当代码故障
+1) gate.py      Python 语法 / CSS 配平+变量 / 内联 JS(node --check)
+2) guard snap   记曲库基线（全格式音频）
+3..N) E2E 套件  reg / r44 / r45 / r47 / r48 / r21 / r19 / r13 / r41 / r35
+4) guard check  曲库零增删改；有差异列出路径并失败
+```
+- `--only r44,r48` 只跑指定项；`--with-download` 追加真实下载冒烟；`--list` 列套件
+- 未知用例名直接列可用项并退出 2（不再 `KeyError`）
+- 汇总表逐项 `PASS/FAIL/SKIP` + 耗时 + 失败时的单条重跑命令
+
+### 实测（完整一轮）
+```
+PASS 服务可达 0.1s · gate 2.5s · guard snap 1.2s
+PASS reg 32.2s · r44 60.3s · r45 13.2s · r47 14.1s · r48 15.5s
+PASS r21 14.4s · r19 10.1s · r13 330.8s · r41 54.3s · r35 14.5s
+PASS guard check 2.4s
+ALL GREEN | 门禁 + 11 项 E2E + 曲库零增删改        总耗时 ≈ 9.5 分钟
+```
+`r13`（全库大小筛选，1375 首）独占 330s —— 只想快速回归时用 `--only reg,r45,r47,r48` 跳过它。
+
+### 为什么值得单独做这一步
+今天已经出现过两次"全绿但其实坏了"：镜像缺 yt-dlp（站点能开、下载全废）、内联 `onclick` 引用的函数不在全局（页面静默少功能）。把顺序写成脚本，才可能把这类"静默"压成红灯。
+
