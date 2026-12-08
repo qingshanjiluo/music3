@@ -9007,3 +9007,61 @@ console 0   CSS 453/453
 - 用 `nav` 而不是视频元数据：判的是**身份**（Cookie 有没有登录），不是某支视频可不可达。视频可达性受地区/删除/风控影响，不适合当 Cookie 探针。
 - 把 `yt-dlp` 版本一起回显：一个按钮回答两个问题 ——「我的 Cookie 行不行」「服务器到底能不能下」。上轮那种"依赖缺失但站点正常"的事故，以后点一下就能自查。
 
+---
+
+## Dockerfile 固化 yt-dlp + 镜像切到 music3-runtime:2
+
+上轮事故的根因是**镜像缺依赖**，而当时的救法是把 yt-dlp `pip --target /app/vendor`（挂在 bind mount 上）——
+容器重建就没了。本轮把它固化进镜像，并**真的换掉了线上容器**。
+
+### Dockerfile 改动
+```dockerfile
+RUN pip install --no-cache-dir -i https://pypi.tuna.tsinghua.edu.cn/simple \
+      "requests>=2.28" "musicdl==2.13.6" "yt-dlp>=2024.1.1"
+
+# 自检：构建期就把缺失的依赖暴露出来，而不是等用户下载时才炸
+RUN yt-dlp --version && ffmpeg -version | head -1
+```
+第二行很关键：**构建期自检**。若哪天 pip 源抽风、包名写错、基础镜像变动，`docker build` 会直接失败，而不是构建出一个"能跑但下载全废"的镜像。
+
+### 实构与切换（服务器真实执行）
+```
+docker build -t music3-runtime:2 /opt/music3          → 成功，1.07GB
+  pip 装到 yt-dlp-2026.12.6 / musicdl-2.13.6 / ffmpeg 7.1.6
+  RUN 自检输出：2026.12.06 + ffmpeg version 7.1.6
+
+旧容器参数先完整记录（镜像/restart/network/ports/binds/env/workdir/cmd/caps/privileged），
+确认只有 MUSIC3_* 三个 env 是手工传的（其余继承自镜像），再等价重建：
+docker stop music3 && docker rm music3
+docker run -d --name music3 --restart unless-stopped \
+  -p 127.0.0.1:8421:8421 \
+  -v /opt/music3/app:/app -v /opt/music3/data:/data \
+  -e MUSIC3_HOST=0.0.0.0 -e MUSIC3_PORT=8421 -e MUSIC3_ROOT=/data/music \
+  music3-runtime:2
+```
+`music3-runtime:1` **保留不删**，回退就是把上面那行镜像名换回 `:1` 再跑一次。
+
+### 切换后验证
+```
+docker ps        → music3  music3-runtime:2  Up  127.0.0.1:8421->8421/tcp
+which yt-dlp     → /usr/local/bin/yt-dlp        ← 进 PATH 了
+yt-dlp --version → 2026.12.06
+ffmpeg            → 7.1.6
+应用内解析        → cmd = ['/usr/local/bin/yt-dlp']   （不再走 python -m 兜底）
+/api/bili/test    → {ok:false, ytdlp_ok:true, ytdlp_ver:"2026.12.06", error:"未配置 Cookie…"}  0.1s
+真实下载(无cookie) → "B站拒绝了匿名请求（403/412/567）：请在「设置 → B站 Cookie」填 SESSDATA 后重试"
+任务中心          → 重建容器后仍读得到用户那两条 mv error（jobs.json 在 /data 挂载里）
+曲库              → 5 首 / 38.6MB / 2 目录（一首未动）
+站点              → local 200 / public 200
+```
+本地回归：全站 7 tab + r42 B站测试 全绿，console 0。
+
+### 三级防御现状（以后同类事故不会重演）
+1. **镜像层**：`yt-dlp` 进 Dockerfile + 构建期自检（本轮）
+2. **挂载层**：`/app/vendor` 里的 yt-dlp 仍在（27MB，`_ytdlp_vendor_dirs()` 会找它）
+3. **运行层**：`_ytdlp_cmd()` PATH → `-m yt_dlp` → 裸命令 三级回退；`/api/bili/test` 一键自查
+
+### 待办
+- `musicdl==2.13.6` 是硬 pin，长期会挡升级；等有闲时改成 `>=` 并在构建期自检里加一条 `python -c "import musicdl"`。
+- 镜像 1.07GB 偏大（musicdl 拖了一堆 av/cryptography/nodejs-wheel）。后续可考虑多阶段构建或拆可选依赖。
+
