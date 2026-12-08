@@ -982,6 +982,10 @@ body._nosplabel .mtspark-lastval{display:none}
     <div class="setrow" style="flex-direction:column;align-items:stretch">
       <span class="k">B站登录 <span class="n">（SESSDATA cookie，下载 MV 必需）</span></span>
       <input type="text" id="bcookie" placeholder="粘贴 bilibili.com Cookie: SESSDATA=xxx; bili_jct=xxx; buvid3=xxx">
+      <div style="display:flex;gap:8px;align-items:center;margin-top:6px">
+        <button class="ghost sm" id="btest" title="用当前输入框里的 Cookie 去 B站 取一个已知视频的标题，验证 SESSDATA 是否有效">测试连接</button>
+        <span class="n" id="btestmsg"></span>
+      </div>
       <div class="h">B站已对匿名下载视频流返回 403/567。不填仍可搜索与下载音频，但「MV 下载 / 本组 MV」会失败并明确提示。</div>
     </div>
 
@@ -6773,6 +6777,22 @@ async function cfgLoad(){
   $('#destsub').value = CFG.dest_sub || '';
   $('#necookie').value = CFG.netease_cookie || '';
   $('#bcookie').value = CFG.bili_cookie || '';
+$('#btest').onclick = async ()=>{
+  const b=$('#btest'), m=$('#btestmsg');
+  b.disabled=true; setMsg(m,'测试中…（约 5~20 秒）');
+  try{
+    const r=await fetch('/api/bili/test',{method:'POST',headers:{'Content-Type':'application/json'},
+      body:JSON.stringify({cookie:($('#bcookie').value||'').trim()})});
+    const d=await r.json();
+    if(d.ok){
+      setMsg(m,'✓ '+d.title+(d.cookie_set?' · Cookie 已生效':'')+
+        '（'+(d.seconds||'?')+'s）· yt-dlp '+(d.ytdlp_ok?('可用 '+d.ytdlp_ver):'不可用'),'ok');
+    }else{
+      setMsg(m,'✗ '+d.error+' · yt-dlp '+(d.ytdlp_ok?('可用 '+d.ytdlp_ver):'不可用'),'bad');
+    }
+  }catch(e){ setMsg($('#btestmsg'),'请求失败: '+e,'bad'); }
+  b.disabled=false;
+};
 }
 function setOpen(){ _opener=document.activeElement; document.body.classList.add('ov');
   $('#setmodal').classList.add('on'); cfgLoad(); loadMe();
@@ -9296,6 +9316,57 @@ class Handler(BaseHTTPRequestHandler):
 
             threading.Thread(target=_retry, daemon=True).start()
             return self._send(200, {"job": nid, "total": len(items)})
+
+        # ---- B 站 Cookie 测试：用 nav 接口直接判 SESSDATA 是否已登录（不依赖任何视频）----
+        if u.path == "/api/bili/test":
+            from . import src_bili as _sb2
+            import requests as _rq2
+
+            ck = str(body.get("cookie") or "").strip()
+            if not ck:
+                ck = (lambda: (_sb2._cookie_args()[-1].split(":", 1)[1].strip()
+                               if _sb2._cookie_args() else ""))()
+            # yt-dlp 是否可用（上轮踩过：镜像里可能没装）
+            ytdlp_ver, ytdlp_ok = "", False
+            try:
+                _rc, _o, _e = _sb2._run(_sb2._ytdlp_cmd() + ["--version"], timeout=40)
+                ytdlp_ok = (_rc == 0)
+                ytdlp_ver = (_o or "").strip()[:32]
+            except Exception:
+                pass
+            sess = _rq2.Session()
+            sess.trust_env = False
+            hdr = {"User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64)",
+                   "Referer": "https://www.bilibili.com/"}
+            if ck:
+                hdr["Cookie"] = ck
+            t0 = time.time()
+            try:
+                r2 = sess.get("https://api.bilibili.com/x/web-interface/nav",
+                              headers=hdr, timeout=15)
+                j2 = r2.json() if r2.content else {}
+                cost = round(time.time() - t0, 1)
+                data2 = j2.get("data") or {}
+                is_login = bool(data2.get("isLogin"))
+                if is_login:
+                    return self._send(200, {
+                        "ok": True, "cookie_set": True, "seconds": cost,
+                        "uname": data2.get("uname") or "", "mid": data2.get("mid"),
+                        "ytdlp_ok": ytdlp_ok, "ytdlp_ver": ytdlp_ver,
+                        "title": "已登录：%s" % (data2.get("uname") or "（未知昵称）"),
+                    })
+                return self._send(200, {
+                    "ok": False, "cookie_set": bool(ck), "seconds": cost,
+                    "ytdlp_ok": ytdlp_ok, "ytdlp_ver": ytdlp_ver,
+                    "error": ("Cookie 未生效/已过期（B站 返回未登录）" if ck
+                              else "未配置 Cookie —— 匿名状态下 MV 下载会被 403/567 拒绝"),
+                })
+            except Exception as e:
+                return self._send(200, {
+                    "ok": False, "cookie_set": bool(ck), "seconds": round(time.time() - t0, 1),
+                    "ytdlp_ok": ytdlp_ok, "ytdlp_ver": ytdlp_ver,
+                    "error": "请求 B站 nav 失败: %r" % e,
+                })
 
         # ---- 重复清理：dry=True 默认只预览；必须先预览再确认，避免误删 ----
         if u.path == "/api/dup/clean":

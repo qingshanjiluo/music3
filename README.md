@@ -8972,3 +8972,38 @@ yt-dlp rc=0  ver=2026.12.06          ← 从"命令不存在"到真的能跑
 ### 附：曲库数字纠正
 此前我把 `装作人的小孩 洛天依 ver..mp3`（09:31 落盘）记为"测试期残留" —— **误判**，`history.json` 显示 01:31 UTC 有播放记录，同样是用户操作。线上 5 首全部为用户数据，任何清理动作都不许碰 `投稿/`。
 
+---
+
+## 设置页 B站「测试连接」：1 秒判 Cookie 与 yt-dlp 状态
+
+上轮把 B站下载的**代码缺陷**修好了（容器里没 yt-dlp），但残留的是"用户没法自查"：没填 Cookie、填了过期 Cookie，都要等到真下载失败了才知道。
+
+### 实现
+- 后端 `POST /api/bili/test`（可选 `{cookie}`，空则用已保存的配置）：
+  - **不拿视频做探针**。第一版用 `BV1GJ411x7h7` 跑 `--print title`，结果那支视频在服务器网络下被地区限制，报的是 "may be deleted or geo-restricted"，与 Cookie 无关 —— 探针选错会把结论带偏。
+  - 改为打 `https://api.bilibili.com/x/web-interface/nav`（B站"我的信息"接口，1 秒返回），看 `data.isLogin`：
+    - `true` → 返回 `uname`，结论「已登录：xxx」
+    - `false` 且有 cookie → 「Cookie 未生效/已过期（B站 返回未登录）」
+    - `false` 且无 cookie → 「未配置 Cookie —— 匿名状态下 MV 下载会被 403/567 拒绝」
+  - 同时跑一次 `_ytdlp_cmd() + --version`，把 **yt-dlp 是否可用与版本**一并返回（上轮事故的第二道保险）
+- 前端：B站 Cookie 输入框下方加 `测试连接` 按钮，结论直接显示在按钮右侧（绿/红），测试中禁用按钮，结束后恢复
+- **测试只读**：只取当前输入框的值去探活，不写 config（E2E 专门断言配置零改动）
+
+### 验收（本地）
+```
+API 匿名      → {ok:false, cookie_set:false, ytdlp_ok:true, ytdlp_ver:"2026.08.19", error:"未配置 Cookie ——…"}
+API 假cookie  → {ok:false, cookie_set:true,  error:"Cookie 未生效/已过期（B站 返回未登录）"}
+                 两次都 1.0~1.3 秒（对比第一版 yt-dlp 探针 5~6 秒还报错）
+UI  → 按钮文案「测试连接」在位
+      匿名 → 「✗ 未配置 Cookie —— 匿名状态下 MV 下载会被 403/567 拒绝 · yt-dlp 可用 2026.08.19」
+      假cookie → 「✗ Cookie 未生效/已过期（B站 返回未登录） · yt-dlp 可用 2026.08.19」
+      测试后按钮恢复可用；**保存配置前后一致**（未写盘）
+console 0   CSS 453/453
+回归：全站 7 tab + r41 导出 全绿
+```
+截图 `docs/shots/settings_bili_test.png`
+
+### 设计取舍
+- 用 `nav` 而不是视频元数据：判的是**身份**（Cookie 有没有登录），不是某支视频可不可达。视频可达性受地区/删除/风控影响，不适合当 Cookie 探针。
+- 把 `yt-dlp` 版本一起回显：一个按钮回答两个问题 ——「我的 Cookie 行不行」「服务器到底能不能下」。上轮那种"依赖缺失但站点正常"的事故，以后点一下就能自查。
+
