@@ -1249,6 +1249,20 @@ body._nosplabel .mtspark-lastval{display:none}
     <span class="n" id="hcount"></span>
   </div>
   <div class="msg" id="hmsg" role="status" aria-live="polite"></div>
+  <!-- 与收藏页同款筛选条：历史里最常问的两件事是"找某一首"和"哪些文件已经没了" -->
+  <div class="libfilter" id="hisfilter">
+    <span class="lf-t">筛选</span>
+    <input type="text" id="hisq" placeholder="标题 / 歌手关键词">
+    <span class="lf-t">排序</span>
+    <select id="hissort" aria-label="历史排序">
+      <option value="new">最近播放</option>
+      <option value="title">标题 A→Z</option>
+      <option value="artist">歌手 A→Z</option>
+    </select>
+    <label class="chk"><input type="checkbox" id="hisonlyexist"> 只看仍在库</label>
+    <button class="ghost sm" id="hisreset">重置</button>
+    <span class="lf-info" id="hisinfo"></span>
+  </div>
   <table><thead><tr>
     <th style="width:36px">#</th><th>标题</th><th style="width:120px">歌手</th>
     <th style="width:130px">时间</th><th style="width:96px">操作</th>
@@ -6954,20 +6968,53 @@ function relTime(at){
 }
 function absTime(at){ try{ return new Date(String(at).replace(' ','T')).toLocaleString(); }catch(e){ return at||''; } }
 /* ---------- 历史 ---------- */
+let _hisAll = [];                                  // 全量（含 exists），行里的 data-i 指向这里的下标
+function _hisVis(){
+  const q = (($('#hisq')||{}).value || '').trim().toLowerCase();
+  const sort = (($('#hissort')||{}).value) || 'new';
+  const onlyExist = !!($('#hisonlyexist')||{}).checked;
+  let rows = _hisAll.slice();
+  if(onlyExist) rows = rows.filter(x=>x.exists !== false);
+  if(q) rows = rows.filter(x=>((x.title||'') + ' ' + (x.artists||'') + ' ' + (x.rel||'')).toLowerCase().includes(q));
+  if(sort === 'title'){
+    rows.sort((a,b)=>String(a.title||'').localeCompare(String(b.title||''), 'zh'));
+  }else if(sort === 'artist'){
+    rows.sort((a,b)=>String(a.artists||'').localeCompare(String(b.artists||''), 'zh'));
+  }
+  return rows;
+}
+function hisRender(){
+  const rows = _hisVis();
+  const tb = $('#htb');
+  if(!tb) return;
+  tb.innerHTML = rows.length ? rows.map((x,i)=>{
+    const gone = (x.exists === false);
+    return `<tr data-i="${x._i}"${gone?' style="opacity:.55" title="文件已不在曲库"':''}>
+      <td>${i+1}</td>
+      <td>${esc(x.title||String(x.rel||'').split(/[\\\\/]/).pop())}${gone?' <span class="n">（已不在库）</span>':''}</td>
+      <td class="n">${esc(x.artists||'')}</td>
+      <td class="n"><span title="${esc(absTime(x.at))}">${esc(relTime(x.at))}</span></td>
+      <td><button class="ghost sm" onclick="playHist(${x._i})">播放</button><button class="ghost sm" onclick="histDel(${x._i})" title="从播放历史删除这一条" aria-label="删除这条历史">✕</button></td>
+    </tr>`;
+  }).join('') : '';   /* 空就真空着：假 <tr> 会破坏「0 行」语义（回归脚本与无障碍都按行数判断） */
+  const info = $('#hisinfo');
+  if(info){
+    const gone = _hisAll.filter(x=>x.exists === false).length;
+    info.textContent = `显示 ${rows.length} / 共 ${_hisAll.length} 条`
+      + (gone ? `（${gone} 条文件已不在库）` : '')
+      + (!rows.length && _hisAll.length ? ' · 没有符合筛选的记录' : '');
+  }
+  $('#hcount').textContent = `共 ${_hisAll.length} 条`;
+}
 async function loadHistory(){
   setMsg($('#hmsg'),'加载中…');
   try{
     const d = await (await fetch('/api/history?limit=200')).json();
     const items = d.items||[];
-    window._histList = items.map(x=>({rel:x.rel, title:x.title, artists:x.artists}));
-    $('#hcount').textContent = `共 ${items.length} 条`;
-    $('#htb').innerHTML = items.map((x,i)=>`<tr>
-      <td>${i+1}</td>
-      <td>${esc(x.title||x.rel.split(/[\\\\/]/).pop())}</td>
-      <td class="n">${esc(x.artists||'')}</td>
-      <td class="n"><span title="${esc(absTime(x.at))}">${esc(relTime(x.at))}</span></td>
-      <td><button class="ghost sm" onclick="playHist(${i})">播放</button><button class="ghost sm" onclick="histDel(${i})" title="从播放历史删除这一条" aria-label="删除这条历史">✕</button></td>
-    </tr>`).join('');
+    _hisAll = items.map((x,i)=>({rel:x.rel, title:x.title, artists:x.artists,
+                                  at:x.at, exists:x.exists, _i:i}));
+    window._histList = _hisAll.map(x=>({rel:x.rel, title:x.title, artists:x.artists}));
+    hisRender();
     setMsg($('#hmsg'), items.length? '' : '还没有播放记录');
   }catch(e){ setMsg($('#hmsg'),'失败: '+e,'bad'); }
 }
@@ -6995,6 +7042,14 @@ $('#hclear').onclick = async()=>{
   if(!confirm('清空全部播放历史？')) return;
   await fetch('/api/history?clear=1');
   loadHistory();
+};
+/* 历史筛选/排序（与收藏页同一套 .libfilter 交互） */
+$('#hisq').oninput = ()=>hisRender();
+$('#hissort').onchange = ()=>hisRender();
+$('#hisonlyexist').onchange = ()=>hisRender();
+$('#hisreset').onclick = ()=>{
+  $('#hisq').value=''; $('#hissort').value='new'; $('#hisonlyexist').checked=false;
+  hisRender();
 };
 $('#hprune').onclick = async()=>{
   if(!confirm('清理「文件已不存在」的历史记录？（只删记录，不动文件）')) return;
@@ -7577,6 +7632,22 @@ class Handler(BaseHTTPRequestHandler):
 
     def log_message(self, fmt, *args):
         pass
+
+    def _hist_with_exists(self, items):
+        """给历史条目补 exists 字段：文件还在不在库内（前端「只看仍在库」用）。"""
+        root = library.DEFAULT_ROOT
+        out = []
+        for it in items:
+            it = dict(it)
+            rel = str(it.get("rel") or "")
+            try:
+                ok = bool(rel) and os.path.isfile(
+                    os.path.join(root, rel.replace("/", os.sep)))
+            except Exception:
+                ok = False
+            it["exists"] = ok
+            out.append(it)
+        return out
 
     def _send(self, code, body, ctype="application/json; charset=utf-8"):
         if isinstance(body, (dict, list)):
@@ -8714,11 +8785,11 @@ class Handler(BaseHTTPRequestHandler):
                     covercache.history_remove(rm)
                 if g("prune", "") == "1":
                     keep, dropped = covercache.history_prune_missing(library.DEFAULT_ROOT)
-                    return self._send(200, {"items": covercache.history_list(int(g("limit", "100"))),
+                    return self._send(200, {"items": self._hist_with_exists(covercache.history_list(int(g("limit", "100")))),
                                             "pruned": dropped, "kept": keep})
                 return self._send(
                     200,
-                    {"items": covercache.history_list(int(g("limit", "100")))},
+                    {"items": self._hist_with_exists(covercache.history_list(int(g("limit", "100"))))},
                 )
 
             # ---- 当前登录账号 ----
