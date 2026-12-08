@@ -21,8 +21,7 @@ def bili_up_videos(mid, limit=200, log=None):
     """抓 B 站 UP 主全部投稿（yt-dlp 走 space 页）。"""
     url = "https://space.bilibili.com/%s/video" % mid
     out = []
-    args = [
-        "yt-dlp",
+    args = src_bili._ytdlp_cmd() + [
         "--encoding",
         "utf-8",
         "--no-warnings",
@@ -40,7 +39,7 @@ def bili_up_videos(mid, limit=200, log=None):
                 args,
                 capture_output=True,
                 timeout=300,
-                env=_ENV,
+                env=src_bili._env_for_child(),
                 encoding="utf-8",
                 errors="replace",
             )

@@ -12,6 +12,7 @@ from __future__ import annotations
 import html
 import os
 import re
+import shutil
 import subprocess
 import sys
 import time
@@ -20,6 +21,51 @@ from .models import Track, safe_name
 
 _SEARCH = "https://api.bilibili.com/x/web-interface/search/type"
 _HOME = "https://www.bilibili.com/"
+
+
+def _ytdlp_vendor_dirs():
+    """可能装了 yt-dlp 的额外目录（pip --target 到挂载盘，重启不丢）。去重。"""
+    here = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+    seen, out = set(), []
+    for cand in (os.path.join(here, "vendor"), "/app/vendor"):
+        if not os.path.isdir(cand):
+            continue
+        real = os.path.realpath(cand)
+        if real in seen:
+            continue
+        seen.add(real)
+        out.append(cand)
+    return out
+
+
+def _ytdlp_cmd():
+    """返回调用 yt-dlp 的 argv 前缀。
+
+    优先 PATH 上的可执行文件；其次用 `python -m yt_dlp`。
+    ⚠️ 子进程不继承父进程的 sys.path，PYTHONPATH 必须由 _run() 补（见 _env_for_child）。
+    """
+    exe = shutil.which("yt-dlp")
+    if exe:
+        return [exe]
+    for cand in _ytdlp_vendor_dirs():
+        if cand not in sys.path:
+            sys.path.insert(0, cand)
+    try:
+        import yt_dlp  # noqa: F401
+
+        return [sys.executable, "-m", "yt_dlp"]
+    except Exception:
+        return ["yt-dlp"]   # 老路径：让调用方拿到清晰的失败信息
+
+
+def _env_for_child():
+    """子进程环境：去掉代理，并把 vendor 目录塞进 PYTHONPATH（否则 -m yt_dlp 找不到模块）。"""
+    env = dict(_ENV)
+    dirs = _ytdlp_vendor_dirs()
+    if dirs:
+        cur = env.get("PYTHONPATH") or ""
+        env["PYTHONPATH"] = os.pathsep.join(dirs + ([cur] if cur else []))
+    return env
 
 # 免代理：避免干扰操作者自己的代理
 _ENV = dict(os.environ)
@@ -98,7 +144,7 @@ def _run(args, timeout=180):
             args,
             capture_output=True,
             timeout=timeout,
-            env=_ENV,
+            env=_env_for_child(),
             encoding="utf-8",
             errors="replace",
         )
@@ -305,8 +351,7 @@ def search_ytdlp(keyword, limit=20, retries=3):
     """旧路：yt-dlp 搜（约 15s）。API 不可用时兜底。"""
     fmt = _SEP.join(["%(id)s", "%(title)s", "%(duration)s", "%(uploader)s", "%(webpage_url)s"])
     url = "bilisearch%d:%s" % (max(1, int(limit)), keyword)
-    args = [
-        "yt-dlp",
+    args = _ytdlp_cmd() + [
         "--encoding",
         "utf-8",
         "--no-warnings",
@@ -407,8 +452,7 @@ def download_video(track, dest_dir, timeout=900, quality="best[height<=1080]"):
     tmp = os.path.join(dest_dir, ".tmp_" + base + ".%(ext)s")
     ck_args = _cookie_args()
     rc, out, err = _run(
-        [
-            "yt-dlp",
+        _ytdlp_cmd() + [
             "--encoding", "utf-8",
             "-f", "bv*[height<=1080]+ba/b[height<=1080]/" + quality,
             "--merge-output-format", "mp4",
@@ -430,8 +474,8 @@ def download_video(track, dest_dir, timeout=900, quality="best[height<=1080]"):
             os.replace(p2, dst)
             return True, "ok(%s)" % ext, dst
     raw_msg = (err or out or "")
-    if ("403" in raw_msg or "567" in raw_msg) and not ck_args:
-        return False, ("B站拒绝匿名下载视频流(403/567)：请在「设置 → B站 Cookie」填 SESSDATA 后重试"), ""
+    if any(k in raw_msg for k in ("403", "567", "412")) and not ck_args:
+        return False, ("B站拒绝了匿名请求（403/412/567）：请在「设置 → B站 Cookie」填 SESSDATA 后重试"), ""
     return False, "yt-dlp rc=%s: %s" % (rc, raw_msg[-240:]), ""
 
 
@@ -445,9 +489,9 @@ def download(track, dest_dir, timeout=900):
 
     tmp = os.path.join(dest_dir, ".tmp_" + base + ".%(ext)s")
     url = track.page_url or ("https://www.bilibili.com/video/%s" % track.track_id)
+    ck_args = _cookie_args()      # 音频下载也要带 cookie，否则匿名请求常被 412/403
     rc, out, err = _run(
-        [
-            "yt-dlp",
+        _ytdlp_cmd() + [
             "--encoding",
             "utf-8",
             "-x",
@@ -461,8 +505,7 @@ def download(track, dest_dir, timeout=900):
             "--no-warnings",
             "-o",
             tmp,
-            url,
-        ],
+        ] + ck_args + [url],
         timeout=timeout,
     )
     produced = os.path.join(dest_dir, ".tmp_" + base + ".mp3")
@@ -504,4 +547,7 @@ def download(track, dest_dir, timeout=900):
                 os.remove(os.path.join(dest_dir, f))
             except Exception:
                 pass
-    return False, (err or out or "no output")[-400:], ""
+    raw_msg = (err or out or "no output")
+    if any(k in raw_msg for k in ("403", "567", "412")) and not ck_args:
+        return False, ("B站拒绝了匿名请求（403/412/567）：请在「设置 → B站 Cookie」填 SESSDATA 后重试"), ""
+    return False, raw_msg[-400:], ""
