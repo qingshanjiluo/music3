@@ -652,6 +652,10 @@ body._nosplabel .mtspark-lastval{display:none}
 .upvidops{display:flex;align-items:center;gap:5px;margin-top:2px}
 .upvidops .upvpick{width:14px;height:14px;margin:0 1px 0 0;cursor:pointer;flex:0 0 auto;accent-color:#b03a2e}
 .upvid.on{border-color:var(--fg);box-shadow:inset 0 0 0 1px var(--fg)}
+/* 统计页曲库分布：占比条（固定轨道 + 填充，避免窄列里缩成一个点） */
+.minitrack{display:inline-block;width:58px;height:7px;border-radius:4px;
+  background:rgba(47,79,68,.12);vertical-align:middle;overflow:hidden}
+.miniba{display:block;height:100%;border-radius:4px;background:var(--acc);opacity:.75}
 @media (max-width:760px){.singerbox{width:92vw;height:82vh}.upvids{grid-template-columns:repeat(auto-fill,minmax(140px,1fr))}}
 /* 通用搜索筛选行（分数/来源/排序） */
 #sfilter{gap:8px}
@@ -3818,17 +3822,63 @@ async function stLoad(){
   setMsg($('#stmsg'),'加载中…');
   try{
     const sum = await (await fetch('/api/stats')).json();
+    $('#sttabs').innerHTML = `
+      <span class="chip ${stTab==='songs'?'on':''}" onclick="stSetTab('songs')">曲目排行</span>
+      <span class="chip ${stTab==='artists'?'on':''}" onclick="stSetTab('artists')">歌手排行</span>
+      <span class="chip ${stTab==='library'?'on':''}" onclick="stSetTab('library')">曲库分布</span>`;
+    if(stTab==='library'){ await stLib(); return; }        // 曲库分布自管卡片与表头
+    _stHead('play');
     $('#stcards').innerHTML = `
       <div class="statcard"><div class="k">总播放</div><div class="v">${sum.total_plays||0}<span class="u">次</span></div></div>
       <div class="statcard"><div class="k">累计时长</div><div class="v">${fmtDur(sum.total_seconds)}</div></div>
       <div class="statcard"><div class="k">不重复曲目</div><div class="v">${sum.unique_songs||0}<span class="u">首</span></div></div>
       <div class="statcard"><div class="k">不重复歌手</div><div class="v">${sum.unique_artists||0}<span class="u">位</span></div></div>`;
-    $('#sttabs').innerHTML = `
-      <span class="chip ${stTab==='songs'?'on':''}" onclick="stSetTab('songs')">曲目排行</span>
-      <span class="chip ${stTab==='artists'?'on':''}" onclick="stSetTab('artists')">歌手排行</span>`;
     await stTable();
     setMsg($('#stmsg'), sum.total_plays ? '' : '还没有播放记录，播满 30 秒就会记录');
   }catch(e){ setMsg($('#stmsg'),'失败: '+e,'bad'); }
+}
+/* 表头按视图切换：播放排行用「曲目/次数/时长」，曲库分布用「目录/文件数/体积/占比」 */
+function _stHead(mode){
+  const tr = document.querySelector('#p-st table thead tr');
+  if(!tr) return;
+  if(mode==='library'){
+    tr.innerHTML = '<th style="width:36px">#</th><th>目录 / 来源</th>' +
+                   '<th style="width:84px">文件数</th><th style="width:92px">体积</th><th style="width:116px">占比</th>';
+  }else{
+    tr.innerHTML = '<th style="width:36px">#</th><th>曲目</th>' +
+                   '<th style="width:80px">次数</th><th style="width:86px">时长</th><th style="width:56px">操作</th>';
+  }
+}
+async function stLib(){
+  try{
+    const d = await (await fetch('/api/stats?act=library')).json();
+    const total = d.total||0, bytes = d.bytes||0;
+    const gb = bytes/1073741824;
+    const avg = total ? (bytes/total/1048576) : 0;
+    $('#stcards').innerHTML = `
+      <div class="statcard"><div class="k">曲库文件</div><div class="v">${total}<span class="u">首</span></div></div>
+      <div class="statcard"><div class="k">总体积</div><div class="v">${gb.toFixed(2)}<span class="u">GB</span></div></div>
+      <div class="statcard"><div class="k">平均大小</div><div class="v">${avg.toFixed(1)}<span class="u">MB</span></div></div>
+      <div class="statcard"><div class="k">目录数</div><div class="v">${d.dir_count||0}<span class="u">个</span></div></div>`;
+    _stHead('library');
+    const denom = total || 1;
+    const rows = (d.dirs||[]).map((s,i)=>{
+      const pct = s.count/denom*100;
+      return `<tr>
+        <td>${i+1}</td>
+        <td>${esc(s.name)}<div class="n">${(s.bytes/1073741824).toFixed(2)} GB</div></td>
+        <td class="sc hi">${s.count}</td>
+        <td class="n">${(s.bytes/1048576).toFixed(0)} MB</td>
+        <td class="n"><span class="minitrack"><span class="miniba" style="width:${Math.max(3,Math.round(pct))}%"></span></span> <span class="n">${pct.toFixed(1)}%</span></td>
+      </tr>`;
+    }).join('');
+    const bk = (d.buckets||[]).map(b=>`${esc(b.name)} ${b.count}`).join('　·　');
+    $('#sttb').innerHTML = rows +
+      `<tr><td colspan="5" class="n" style="padding-top:12px;border-top:1px dashed var(--line)">
+         大小分布：${bk || '—'}
+       </td></tr>`;
+    setMsg($('#stmsg'), total ? '' : '曲库为空');
+  }catch(e){ setMsg($('#stmsg'),'曲库统计失败: '+e,'bad'); }
 }
 async function stTable(){
   try{
@@ -8242,6 +8292,38 @@ class Handler(BaseHTTPRequestHandler):
                 from . import stats
 
                 act = g("act", "")
+                if act == "library":
+                    # 曲库维度（不读 ID3，纯靠文件系统）：按目录/来源 + 大小分布
+                    from . import browse as _br7
+
+                    rows = _br7.list_tracks(library.DEFAULT_ROOT, g("sub", ""), limit=1000000)
+                    buckets_spec = [("<2MB", 0, 2), ("2–5MB", 2, 5), ("5–10MB", 5, 10),
+                                    ("10–20MB", 10, 20), ("≥20MB", 20, None)]
+                    buckets = {k: 0 for k, _, _ in buckets_spec}
+                    dirmap = {}
+                    total_bytes = 0
+                    for r in rows:
+                        rel = (r.get("rel") or "").replace("\\", "/")
+                        parts = [p for p in rel.split("/") if p]
+                        name = parts[-2] if len(parts) >= 2 else "未分类"
+                        sz = int(r.get("size") or 0)
+                        total_bytes += sz
+                        mb = sz / 1048576.0
+                        for k, lo, hi in buckets_spec:
+                            if mb >= lo and (hi is None or mb < hi):
+                                buckets[k] += 1
+                                break
+                        d = dirmap.setdefault(name, {"name": name, "count": 0, "bytes": 0})
+                        d["count"] += 1
+                        d["bytes"] += sz
+                    dirs = sorted(dirmap.values(), key=lambda x: -x["count"])[:20]
+                    return self._send(200, {
+                        "total": len(rows),
+                        "bytes": total_bytes,
+                        "dirs": dirs,
+                        "dir_count": len(dirmap),
+                        "buckets": [{"name": k, "count": buckets[k]} for k, _, _ in buckets_spec],
+                    })
                 if act == "clear":
                     stats.clear()
                     return self._send(200, {"ok": True})
