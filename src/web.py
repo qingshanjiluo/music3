@@ -7196,6 +7196,7 @@ function subscribe(jid, total, keywords){
       <div class="jact">
         <button class="ghost sm" onclick="jobRetry('${jid}')" title="按同样关键词整单重跑">重试</button>
         <button class="ghost sm" id="jr-${jid}" style="display:none" onclick="jobRetryFailed('${jid}')" title="只重新下载这次失败的曲目">重试失败</button>
+        <button class="ghost sm" id="jopen-${jid}" style="display:none" onclick="jobOpenDir('${jid}')" title="跳到这些文件所在的曲库目录">打开目录</button>
         <button class="ghost sm" onclick="jobRemove('${jid}')" title="移除此卡片">移除</button>
       </div>
     </div>
@@ -7252,7 +7253,10 @@ function subscribe(jid, total, keywords){
     }
   };
   /* 建卡立刻拉一次快照（完成的任务不会再发 progress，只能靠这条） */
-  fetch('/api/job?id='+jid).then(r=>r.json()).then(s=>_jpaint(s)).catch(()=>{});
+  fetch('/api/job?id='+jid).then(r=>r.json()).then(s=>{
+    _jpaint(s);
+    if(s && ['done','error','canceled','interrupted'].includes(s.state)) jobDirProbe(jid);
+  }).catch(()=>{});
   es.addEventListener('progress',ev=>{
     const s=JSON.parse(ev.data);
     _jpaint(s);
@@ -7270,6 +7274,7 @@ function subscribe(jid, total, keywords){
     $('#bstop').disabled=true;
     /* es 是 const，不能赋 null —— 只 close + 从 jobMap 摘除 */
     es.close(); jobMap.delete(jid);
+    jobDirProbe(jid);
     loadStat();
   });
   es.onerror=()=>{
@@ -7277,6 +7282,28 @@ function subscribe(jid, total, keywords){
     es.close(); jobMap.delete(jid);
   };
 }
+/* 任务成功后能不能"打开目录"：问一次后端（从日志里取最后一个落盘路径，换算成库内相对目录） */
+const _jobDir = new Map();     /* jid -> {dir, file} */
+window.jobDirProbe = async function(jid){
+  try{
+    const d = await (await fetch('/api/job/dir',{method:'POST',headers:{'Content-Type':'application/json'},
+      body:JSON.stringify({id:jid})})).json();
+    const btn = document.getElementById('jopen-'+jid);
+    if(d && d.ok && d.dir !== undefined){
+      _jobDir.set(jid, d);
+      if(btn){ btn.style.display=''; btn.title = '打开 '+d.dir+'（'+(d.exists?'文件在':'文件已不在')+'）'; }
+    }else if(btn){
+      btn.style.display='none';
+    }
+  }catch(e){ /* 探测失败不影响卡片 */ }
+};
+window.jobOpenDir = async function(jid){
+  let d = _jobDir.get(jid);
+  if(!d){ await window.jobDirProbe(jid); d = _jobDir.get(jid); }
+  if(!d || !d.ok){ setMsg($('#msg'),'该任务没有成功落盘的文件','bad'); return; }
+  setMsg($('#msg'),'已跳到 '+d.dir,'ok');
+  if(typeof stGoDir === 'function') stGoDir(d.dir);
+};
 function jobRetryFailed(jid){
   const dest = ($('#bdest').value || '').trim();
   (async ()=>{
@@ -9337,6 +9364,37 @@ class Handler(BaseHTTPRequestHandler):
 
             threading.Thread(target=_retry, daemon=True).start()
             return self._send(200, {"job": nid, "total": len(items)})
+
+        # ---- 任务落盘目录：从日志 "[OK] … -> 绝对路径" 里取最后一个，换算成库内相对目录 ----
+        if u.path == "/api/job/dir":
+            import re as _re7
+
+            from . import jobs as _jobs7
+
+            jid = str(body.get("id") or (parse_qs(u.query or "").get("id", [""])[0]) or "")
+            if not jid:
+                return self._send(400, {"error": "id required"})
+            j7 = _jobs7.get(jid) or {}
+            root7 = os.path.abspath(library.DEFAULT_ROOT)
+            last_file = ""
+            for ln in (j7.get("lines") or []):
+                m = _re7.search(r"->\s*(\S.*)$", str(ln))
+                if not m:
+                    continue
+                p7 = m.group(1).strip().strip('"')
+                cand7 = os.path.abspath(p7 if os.path.isabs(p7) else os.path.join(root7, p7))
+                if cand7.startswith(root7 + os.sep):
+                    last_file = cand7
+            if not last_file:
+                return self._send(200, {"ok": False, "dir": "", "file": "",
+                                        "error": "该任务没有成功落盘的文件"})
+            rel_dir = os.path.dirname(os.path.relpath(last_file, root7)).replace(os.sep, "/")
+            return self._send(200, {
+                "ok": True,
+                "dir": rel_dir,
+                "file": os.path.basename(last_file),
+                "exists": os.path.exists(last_file),
+            })
 
         # ---- 源 Cookie / 可用性测试：bili（nav 接口）· qq（搜索链路）· netease（账号接口）----
         if u.path == "/api/src/test" or u.path == "/api/bili/test":

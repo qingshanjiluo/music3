@@ -9197,3 +9197,32 @@ check   → ALL GREEN 零增删改
 2. 测试前后各跑一次 `guard_library.py`；差异必须人工确认
 3. 断言曲库数量前先确认口径（mp3 还是全格式）
 
+---
+
+## 队列卡片「打开目录」：任务完成后直接跳到文件所在目录
+
+队列任务完成后，用户的下一个动作几乎总是"歌下到哪了、我想听听/挪一下"。以前只能自己去曲库页按来源猜目录（而且 `投稿/<来源>` 还是自动建的）。
+
+### 实现
+- **后端 `POST /api/job/dir {id}`**：从任务日志里找 `-> 绝对路径` 的最后一条，校验在曲库根内，换算成**库内相对目录**返回 `{ok, dir, file, exists}`
+  - 用日志而不是让前端拼路径：`meta.dest` 可能为空（按来源分目录）、一个任务可能跨多个来源，只有日志里的真实落盘路径是权威
+  - `exists` 一并返回：文件被删/被移动时前端可以提示"文件已不在"
+- **前端**：卡片动作区新增 `打开目录`（默认隐藏），任务进入 `done/error/canceled/interrupted` 时调 `jobDirProbe(jid)` 探测；有结果才点亮，点击走 `stGoDir(dir)` 跳到曲库对应目录并给提示
+  - 探测在**建卡快照**与 **done 事件**两条路径都会触发 —— 恢复出来的历史任务（页面打开前就结束了）也能点亮
+
+### 途中踩的两个坑（都与"这段代码在哪个作用域"有关）
+1. **处理函数放错类**：我把 `if u.path == "/api/job/dir"` 写进了 `do_POST`，前端却用 `GET` 请求 → 落到兜底返回 `{"error":"not found"}`。改成前端 `POST`（更符合"带 body 的查询"），后端同时兼容 body 与 query。
+2. **`g()` 只在 `do_GET` 里定义**：`do_POST` 里没有那个 query 辅助闭包，我直接调 `g("id")` → `NameError`，表现为 **`RemoteDisconnected`（连接被直接关闭，客户端只看到 connection aborted）**。改用模块顶部的 `parse_qs(u.query)`。
+   **纪律**：`do_GET` / `do_POST` 是两个独立作用域，别跨用局部辅助函数；报错"连接被关闭/无响应"时先想"处理函数抛异常了"，看服务端 traceback 而不是查网络。
+
+### 验收
+```
+API  POST /api/job/dir
+       三个历史任务 → dir=_e2e_dl / 投稿/QQ音乐 / _e2e_dl，均 exists=false（临时文件已清理、那首测试歌已删）
+       body 缺 id → {"error":"id required"}；不存在的 id → {"ok":false,"error":"该任务没有成功落盘的文件"}
+UI   队列页 3 张恢复卡片 → 3 个「打开目录」可见、文案正确
+     点 投稿/QQ音乐 那张 → 切到曲库、curSub=投稿/QQ音乐、提示「已跳到 投稿/QQ音乐」、8 首带封面
+console 0   gate ALL GREEN   曲库守卫 5311 → 5311 零增删改
+```
+截图 `docs/shots/queue_open_dir.png`
+
