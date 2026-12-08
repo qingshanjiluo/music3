@@ -3916,6 +3916,8 @@ async function stLib(){
     const avg = total ? (bytes/total/1048576) : 0;
     $('#stcards').innerHTML = `
       <div class="statcard"><div class="k">曲库文件</div><div class="v">${total}<span class="u">首</span></div></div>
+      <div class="statcard"><div class="k">唯一曲目</div><div class="v">${d.unique||0}<span class="u">首</span></div></div>
+      <div class="statcard"><div class="k">重复副本</div><div class="v">${d.dup_extra||0}<span class="u">个</span></div></div>
       <div class="statcard"><div class="k">总体积</div><div class="v">${gb.toFixed(2)}<span class="u">GB</span></div></div>
       <div class="statcard"><div class="k">平均大小</div><div class="v">${avg.toFixed(1)}<span class="u">MB</span></div></div>
       <div class="statcard"><div class="k">目录数</div><div class="v">${d.dir_count||0}<span class="u">个</span></div></div>`;
@@ -8372,6 +8374,7 @@ class Handler(BaseHTTPRequestHandler):
                                     ("10–20MB", 10, 20), ("≥20MB", 20, None)]
                     buckets = {k: 0 for k, _, _ in buckets_spec}
                     dirmap = {}
+                    stems = set()
                     total_bytes = 0
                     for r in rows:
                         rel = (r.get("rel") or "").replace("\\", "/")
@@ -8382,6 +8385,12 @@ class Handler(BaseHTTPRequestHandler):
                         name = parts[-2] if len(parts) >= 2 else "未分类"
                         sz = int(r.get("size") or 0)
                         total_bytes += sz
+                        # 去重键 = 小写文件名（同曲在不同归档副本里文件名一致）
+                        fn = (parts[-1] if parts else "").lower()
+                        if fn.endswith(".mp3"):
+                            fn = fn[:-4]
+                        if fn:
+                            stems.add(" ".join(fn.split()))
                         mb = sz / 1048576.0
                         for k, lo, hi in buckets_spec:
                             if mb >= lo and (hi is None or mb < hi):
@@ -8397,6 +8406,8 @@ class Handler(BaseHTTPRequestHandler):
                         "bytes": total_bytes,
                         "dirs": dirs,
                         "dir_count": len(dirmap),
+                        "unique": len(stems),
+                        "dup_extra": max(0, len(rows) - len(stems)),
                         "buckets": [{"name": k, "count": buckets[k]} for k, _, _ in buckets_spec],
                     })
                 if act == "clear":
