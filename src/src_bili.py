@@ -381,6 +381,20 @@ def search_mv(kw, limit=8):
     return H + L
 
 
+def _cookie_args():
+    """B 站已对匿名下载视频流返回 403/567 —— 有配置 cookie 就带上，否则返回空。
+    cookie 形如 `SESSDATA=xxx; bili_jct=yyy; buvid3=zzz`（浏览器 F12 复制整串）。"""
+    try:
+        from . import config as _cfg
+
+        ck = (_cfg.load().get("bili_cookie") or "").strip()
+    except Exception:
+        ck = ""
+    if not ck:
+        return []
+    return ["--add-header", "Cookie: " + ck]
+
+
 def download_video(track, dest_dir, timeout=900, quality="best[height<=1080]"):
     """下载 B 站视频（MV 用，不转码，保留画面）。返回 (ok, msg, path)。"""
     os.makedirs(dest_dir, exist_ok=True)
@@ -391,6 +405,7 @@ def download_video(track, dest_dir, timeout=900, quality="best[height<=1080]"):
 
     url = track.page_url or ("https://www.bilibili.com/video/%s" % track.track_id)
     tmp = os.path.join(dest_dir, ".tmp_" + base + ".%(ext)s")
+    ck_args = _cookie_args()
     rc, out, err = _run(
         [
             "yt-dlp",
@@ -400,8 +415,7 @@ def download_video(track, dest_dir, timeout=900, quality="best[height<=1080]"):
             "--no-playlist",
             "--no-warnings",
             "-o", tmp,
-            url,
-        ],
+        ] + ck_args + [url],
         timeout=timeout,
     )
     produced = os.path.join(dest_dir, ".tmp_" + base + ".mp4")
@@ -415,7 +429,10 @@ def download_video(track, dest_dir, timeout=900, quality="best[height<=1080]"):
             dst = os.path.join(dest_dir, base + "." + ext)
             os.replace(p2, dst)
             return True, "ok(%s)" % ext, dst
-    return False, "yt-dlp rc=%s: %s" % (rc, (err or out or "")[-240:]), ""
+    raw_msg = (err or out or "")
+    if ("403" in raw_msg or "567" in raw_msg) and not ck_args:
+        return False, ("B站拒绝匿名下载视频流(403/567)：请在「设置 → B站 Cookie」填 SESSDATA 后重试"), ""
+    return False, "yt-dlp rc=%s: %s" % (rc, raw_msg[-240:]), ""
 
 
 def download(track, dest_dir, timeout=900):

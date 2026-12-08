@@ -36,6 +36,9 @@ DEFAULTS = {
     "qq_quality_order": [14, 11, 10, 8, 4],
     "qq_cookie": "",
     "netease_cookie": "",
+    # B 站下载 cookie（SESSDATA 等）。B 站已对匿名下载视频流返回 403/567，
+    # 下载 MV 必须带登录 cookie；留空时音频源仍可用，视频下载会给出明确报错。
+    "bili_cookie": "",
     "credit_balance": 100,
     "credit_spent": 0,
     "audio_format": "30216/30280/30232/bestaudio",

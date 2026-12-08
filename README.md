@@ -8031,3 +8031,44 @@ console 0 错误   CSS 428/428 配平
 ### 测试坑：我的断言写错了，不是代码错
 冲突用例我原本断言「应有 1 首可改」，实际 `will_rename=0` —— 因为 `y.mp3` 压根不含「 副本」属于 `unchanged`，`y 副本.mp3` 目标重名属于 `exists`，**两首都该跳过**。行为是对的，断言错了。教训：**先想清楚「预期正确行为」再写断言**，否则会把正确实现改坏。
 
+---
+
+## 歌手主页分组级「本组 MV」+ B 站下载 cookie 链路
+
+歌手主页按专辑分组，头部只有 UP 主页那套「全部下载 MV」用不上（歌手页 `singeracts` 是空的）。本轮给**每个分组**加水印按钮「本组 MV」。
+
+### 后端 `POST /api/mv/automv`（`{items:[{title,artists}], sub}`）
+服务端一次做完「歌名+歌手 → B 站搜 MV → 下载」，全程走 job（进度显示在「批量」页）：
+1. 逐首 `src_bili.search_mv(title + ' ' + artists, limit=5)`
+2. **标题守卫**：候选标题必须包含歌名（`models.norm` 归一后子串判定），否则跳过并记「标题不含歌名」。不设这道门，B 站对**根本不存在的歌名**也会返回"最像的"视频，直接把无关内容下下来 —— 实测「zzzz不存在的歌」曾匹配到一个 BV。
+3. `src_bili.download_video` 下载，失败原因逐条写进 job 日志（`原因：…`）
+4. `items` 上限 60；`sub` 默认 `投稿/B站`
+
+### 前端
+- `singerOpen` 里给每组头加 `<span class="grpact"><span class="n">N 首</span><button class="grpmv">本组 MV</button></span>`
+- 分组数据挂到 `window._sgrpItems[gi]`（gi 为渲染序号），按钮 `onclick="singerGroupMV(gi)"`
+- 点击 → `confirm`（列出首数与目标目录）→ POST `automv` → `singerClose()+sovHide()` → `setTab('q')` → `subscribe(job_id, total)` 让进度卡出现在批量页 → 提示「本组 MV 已启动：N 首」
+
+### B 站已对匿名下载视频流返回 403/567 —— 打通 cookie 链路
+实测（`yt-dlp 2026.08.19`）对该视频 `-F` 全部是 **video only**（B 站新视频不再提供预合并 durl），合并流下载报 `HTTP Error 403 Forbidden` / `567`；加 `Referer` 也只换来 567。结论：**必须带登录 cookie**。
+
+| 改动 | 内容 |
+|---|---|
+| 新增配置 | `bili_cookie`（默认空），已加入 `/api/config` 保存白名单与默认值 |
+| 设置界面 | 「B站登录（SESSDATA cookie，下载 MV 必需）」输入框，说明何时需要 |
+| 下载实现 | `src_bili._cookie_args()` 读配置，有 cookie 就追加 `--add-header "Cookie: <串>"` 给 yt-dlp |
+| 报错可操作 | 无 cookie 且日志含 403/567 → 返回 `B站拒绝匿名下载视频流(403/567)：请在「设置 → B站 Cookie」填 SESSDATA 后重试`，而不是原来那句 `yt-dlp rc=1: …403 Forbidden` |
+
+**实测**：`download_video` 对真实匹配（BV1d4411N7zD，标题含「晴天」）返回
+`ok=False | msg=B站拒绝匿名下载视频流(403/567)：请在「设置 → B站 Cookie」填 SESSDATA 后重试 | cookie_args=[]` —— 提示准确、可照做。
+
+### 验收
+- **UI E2E**（`/api/mv/automv` 用 route 打桩，避免真下大文件）：4 个分组 = 4 个 `grpact` = 4 个「本组 MV」；`_sgrpItems` 4 键；点击 → 确认框「按歌名在 B 站找 MV 并下载本组 N 首（存 投稿/B站）」→ POST 1 次、`items≥1`、`sub=投稿/B站` → 浮层关闭、切到批量页、`#jobbox` 出现 1 张进度卡、提示「本组 MV 已启动」、console 0
+- **后端 E2E**：`automv` 用不存在歌名 → job 正常创建并结束，`ok=0`，日志「标题不含歌名，跳过」，**投稿/B站 目录文件数不变（9→9）**
+- **正向用例**：真实「晴天 周杰伦」匹配到正确 BV，但因无 cookie 被 B 站拒绝 → 产出上面那句可操作提示，未落盘
+- 全站回归：登录→7 tab→三浮层隐藏→console 0；CSS 431/431
+
+截图 `docs/shots/singer_group_mv.png`（4 组各带「本组 MV」）。
+
+**诚实结论**：本组 MV 的**匹配与调度链路完全可用并已验证**；真正落地文件需要用户在设置里填 B 站 SESSDATA（平台侧限制，非本工具缺陷）。
+

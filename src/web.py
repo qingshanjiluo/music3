@@ -572,6 +572,9 @@ body._nosplabel .mtspark-lastval{display:none}
 .scards{display:grid;grid-template-columns:repeat(auto-fill,minmax(300px,1fr));gap:var(--gap);margin-top:10px}
 .sgrp{background:var(--panel);border:1px solid var(--line);border-radius:10px;overflow:hidden}
 .sgrphead{display:flex;align-items:center;justify-content:space-between;gap:8px;padding:9px 12px;border-bottom:1px solid var(--line);background:rgba(196,56,31,.05)}
+.grpact{display:inline-flex;align-items:center;gap:7px;flex:0 0 auto}
+.grpact .n{font-size:12px;color:var(--dim)}
+.grpact .grpmv{padding:3px 9px;font-size:11.5px;border-radius:8px;white-space:nowrap}
 .salbum{font-size:13px;font-weight:700;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
 .salbum.clickable{cursor:pointer;display:inline-flex;align-items:center;gap:6px;border-radius:6px;padding:1px 5px;margin-left:-5px;transition:background .15s,color .15s}
 .salbum.clickable:hover,.salbum.clickable:focus-visible{background:rgba(196,56,31,.09);color:var(--acc);outline:none}
@@ -943,6 +946,11 @@ body._nosplabel .mtspark-lastval{display:none}
       <span class="k">网易云登录 <span class="n">（MUSIC_U cookie）</span></span>
       <input type="text" id="necookie" placeholder="粘贴 music.163.com 的 Cookie: MUSIC_U=xxx">
       <div class="h">登录后可搜到版权原唱（未登录只能搜到翻唱）。留空=游客模式。</div>
+    </div>
+    <div class="setrow" style="flex-direction:column;align-items:stretch">
+      <span class="k">B站登录 <span class="n">（SESSDATA cookie，下载 MV 必需）</span></span>
+      <input type="text" id="bcookie" placeholder="粘贴 bilibili.com Cookie: SESSDATA=xxx; bili_jct=xxx; buvid3=xxx">
+      <div class="h">B站已对匿名下载视频流返回 403/567。不填仍可搜索与下载音频，但「MV 下载 / 本组 MV」会失败并明确提示。</div>
     </div>
 
     <div class="mactions">
@@ -2524,7 +2532,11 @@ function singerOpen(artistName){
   const byAlbum=new Map();
   rows.forEach(t=>{ const g=t.album||'单曲 / 未收录'; if(!byAlbum.has(g)) byAlbum.set(g,[]); byAlbum.get(g).push(t); });
   let html='';
+  window._sgrpItems={};
+  let _sgrpSeq=0;
   byAlbum.forEach((items,g)=>{
+    const gi=_sgrpSeq++;
+    window._sgrpItems[gi]=items.map(t=>({title:t.title||'', artists:t.artists||''}));
     const _real = (g !== '单曲 / 未收录');
     const _gJs = esc(g).replace(/'/g,"\\'");
     const _aJs = esc(artistName).replace(/'/g,"\\'");
@@ -2533,7 +2545,8 @@ function singerOpen(artistName){
               onclick="singerAlbumSearch('${_gJs}','${_aJs}')"
               onkeydown="if(event.key==='Enter'||event.key===' '){event.preventDefault();singerAlbumSearch('${_gJs}','${_aJs}');}">${esc(g)}<span class="albgo">搜专辑 ›</span></span>`
       : `<span class="salbum">${esc(g)}</span>`;
-    html+=`<div class="sgrp"><div class="sgrphead">${_head}<span class="n">${items.length} 首</span></div><div class="slist">`;
+    html+=`<div class="sgrp"><div class="sgrphead">${_head}<span class="grpact"><span class="n">${items.length} 首</span>`+
+      `<button class="ghost sm grpmv" onclick="singerGroupMV(${gi})" title="按歌名在 B 站找 MV 并下载本组">本组 MV</button></span></div><div class="slist">`;
     items.forEach((t,i)=>{
       const sc=(t.score===null||t.score===undefined)?'':`<span class="sc ${scCls(t.score)}">${Number(t.score).toFixed(2)}</span>`;
       html+=`<div class="scrow">
@@ -2550,6 +2563,24 @@ function singerOpen(artistName){
   groups.innerHTML=html||'<div class="scard"><div class="scardbody"><div class="scardtitle">无歌曲</div></div></div>';
   cntEl.textContent=rows.length+' 首 · '+byAlbum.size+' 张专辑';
   box.hidden=false;
+}
+/* 歌手主页：按歌名在 B 站找 MV 并下载本组（异步 job，进度见「批量」页） */
+async function singerGroupMV(gi){
+  const items = (window._sgrpItems||{})[gi] || [];
+  if(!items.length){ setMsg($('#msg'),'本组没有可匹配的歌曲','bad'); return; }
+  const sub = '投稿/B站';
+  if(!confirm('按歌名在 B 站找 MV 并下载本组 '+items.length+' 首（存 '+sub+'）？\n匹配不到的会自动跳过。')) return;
+  setMsg($('#msg'),'启动本组 MV 匹配下载 '+items.length+' 首 …');
+  try{
+    const d = await (await fetch('/api/mv/automv', {method:'POST',
+      headers:{'Content-Type':'application/json'},
+      body: JSON.stringify({items, sub})})).json();
+    if(d.error){ setMsg($('#msg'),'错误: '+d.error,'bad'); return; }
+    singerClose(); sovHide();
+    setTab('q');
+    if(typeof subscribe==='function') subscribe(d.job_id, d.total||items.length);
+    setMsg($('#msg'),'本组 MV 已启动：'+(d.total||items.length)+' 首，进度见「批量」页');
+  }catch(e){ setMsg($('#msg'),'失败: '+e,'bad'); }
 }
 function singerClose(){ const box=$('#singerbox'); if(box) box.hidden=true; }
 /* 歌手主页 → 点专辑名跳到「专辑」模式搜该专辑（找不到就退回歌名模式搜这位歌手） */
@@ -6317,6 +6348,7 @@ async function cfgLoad(){
   $('#qqcookie').value = CFG.qq_cookie || '';
   $('#destsub').value = CFG.dest_sub || '';
   $('#necookie').value = CFG.netease_cookie || '';
+  $('#bcookie').value = CFG.bili_cookie || '';
 }
 function setOpen(){ _opener=document.activeElement; document.body.classList.add('ov');
   $('#setmodal').classList.add('on'); cfgLoad(); loadMe();
@@ -6339,6 +6371,7 @@ $('#setsave').onclick = async ()=>{
     qq_quality_order: $('#qquality').value.split(',').map(Number),
     qq_cookie: $('#qqcookie').value.trim(),
     netease_cookie: $('#necookie').value.trim(),
+    bili_cookie: $('#bcookie').value.trim(),
     credit_balance: parseInt($('#creditv').textContent, 10) || 0,
     dest_sub: $('#destsub').value.trim(),
   };
@@ -7548,7 +7581,7 @@ class Handler(BaseHTTPRequestHandler):
                         body = json.loads(self.rfile.read(ln).decode("utf-8") or "{}")
                         d = _cfg.load(reload=True)
                         changed = False
-                        for k in ("qq_quality_order", "qq_cookie", "netease_cookie", "credit_balance", "dest_sub"):
+                        for k in ("qq_quality_order", "qq_cookie", "netease_cookie", "bili_cookie", "credit_balance", "dest_sub"):
                             if k in body:
                                 d[k] = body[k]
                                 changed = True
@@ -8143,6 +8176,75 @@ class Handler(BaseHTTPRequestHandler):
             merged, added = _favs2.add_many(items)
             return self._send(200, {"ok": True, "added": added, "count": len(merged)})
 
+        # ---- 按歌名批量找 B 站 MV 并下载（歌手主页「本组 MV」用）----
+        if u.path == "/api/mv/automv":
+            import threading as _th
+
+            from . import jobs as _jb
+
+            items = body.get("items")
+            if not isinstance(items, list) or not items:
+                return self._send(400, {"error": "items required"})
+            items = items[:60]
+            sub = library.norm_sub(body.get("sub") or "投稿/B站")
+            dest = os.path.join(library.DEFAULT_ROOT, sub)
+            os.makedirs(dest, exist_ok=True)
+            jid = _jb.create("mv-auto", total=len(items), meta={"n": len(items)})
+            _jb.log(jid, "按歌名匹配 B 站 MV：%d 首 → %s" % (len(items), sub))
+
+            def _auto():
+                from . import src_bili as _sb2
+                from .models import Track as _T
+                from .models import norm as _nrm
+
+                def _pick(cands, title):
+                    """候选标题必须含歌名，否则宁可跳过也不要下错片。
+                    B 站 search_mv 对生僻/不存在的名字也会返回"最像的"，不设门槛就会下错。"""
+                    t = _nrm(title or "")
+                    if not t:
+                        return cands[0] if cands else None
+                    for c in cands:
+                        if t in _nrm(c.title or ""):
+                            return c
+                    return None
+
+                okc = miss = nomatch = 0
+                for it in items:
+                    title = str(it.get("title") or "").strip()
+                    arts = str(it.get("artists") or "").strip()
+                    q = (title + " " + arts).strip() or title
+                    try:
+                        cands = _sb2.search_mv(q, limit=5)
+                    except Exception as e:
+                        cands = []
+                        _jb.log(jid, "搜索异常 %s: %r" % (q, e))
+                    if not cands:
+                        miss += 1
+                        _jb.log(jid, "未找到 MV：%s" % q)
+                        continue
+                    c = _pick(cands, title)
+                    if c is None:
+                        nomatch += 1
+                        _jb.log(jid, "标题不含歌名，跳过：%s" % q)
+                        continue
+                    tr = _T(source="bilibili", track_id=c.track_id,
+                            title=c.title, artists=c.artists or arts,
+                            page_url=c.page_url or "")
+                    try:
+                        o, m, _p = _sb2.download_video(tr, dest)
+                    except Exception as e:
+                        o, m = False, repr(e)
+                    if o:
+                        okc += 1
+                    else:
+                        _jb.log(jid, "  原因：%s" % str(m)[:160])
+                    _jb.log(jid, "%s %s -> %s" % ("OK" if o else "FAIL", q, (c.track_id or "")))
+                _jb.finish(jid, "done" if okc else "error",
+                           "" if okc else ("未下载成功（无结果 %d / 名称不符 %d）" % (miss, nomatch)))
+
+            _th.Thread(target=_auto, daemon=True).start()
+            return self._send(200, {"job_id": jid, "total": len(items)})
+
         # ---- 曲库批量删除（POST：GET 传多路径会撞 URL 长度限制）----
         if u.path == "/api/track/delete":
             from . import browse as _br4, stream as _st4
@@ -8319,7 +8421,7 @@ class Handler(BaseHTTPRequestHandler):
             from . import src_qq as _sq, src_netease as _sn
 
             d = _cfg.load(reload=True)
-            for k in ("qq_quality_order", "qq_cookie", "netease_cookie", "credit_balance", "dest_sub"):
+            for k in ("qq_quality_order", "qq_cookie", "netease_cookie", "bili_cookie", "credit_balance", "dest_sub"):
                 if k in body:
                     d[k] = body[k]
             if _cfg.save(d):
