@@ -6784,11 +6784,19 @@ $('#bstop').onclick=async()=>{
   if(j){ j.es.close(); j.es=null; jobMap.delete(curJob); }
 };
 $('#bclear').onclick=()=>{
+  /* 连落盘记录一起清：先收集当前所有卡片 id（含 restoreJobs 捞回来的） */
+  const ids = Array.from(document.querySelectorAll('#jobbox .jcard'))
+                  .map(c=>c.id.replace(/^jc-/, '')).filter(Boolean);
   jobMap.forEach((j,jid)=>{ if(j.es){ j.es.close(); j.es=null; } });
   jobMap.clear(); jobMeta.clear();
   curJob='';
   $('#bstop').disabled=true;
   $('#jobbox').innerHTML=emptyBox('⇩','队列已清空','在上方填写关键词后点「开始下载」','支持多行 / 逗号分隔多个关键词','<button class="ghost sm" onclick="_focusKw()">填关键词</button>');
+  if(ids.length){
+    fetch('/api/job/remove', {method:'POST', headers:{'Content-Type':'application/json'},
+      body: JSON.stringify({ids})}).catch(()=>{});
+  }
+  _jobsRestored = true;   // 已清空，本次会话不再自动恢复
 };
 function _focusKw(){ const e=$('#bkws'); if(e){ e.focus(); e.scrollIntoView({block:'center'}); } }
 /* ---------- 批量下载文件夹选择 ---------- */
@@ -7041,6 +7049,12 @@ function jobRemove(jid){
   const c=document.getElementById('jc-'+jid);
   if(c) c.remove();
   if(jobMap.size===0){ $('#bstop').disabled=true; curJob=''; }
+  /* 同步删掉落盘记录：否则刷新/重进批量页时 restoreJobs 会把这张卡捞回来 */
+  fetch('/api/job/remove', {method:'POST', headers:{'Content-Type':'application/json'},
+    body: JSON.stringify({ids:[jid]})}).catch(()=>{});
+  if(!document.querySelector('#jobbox .jcard')){
+    $('#jobbox').innerHTML=emptyBox('⇩','还没有下载任务','多行或逗号分隔关键词 → 每词下载几首 → 点「开始下载」','下载进度、成功/跳过/失败实时显示在这张卡片上','<button class="ghost sm" onclick="_focusKw()">填关键词</button>');
+  }
 }
 /* ---------- 清理 ---------- */
 $('#dlist').innerHTML=emptyBox('⌕','还没扫描','选一种比对方式 → 点「扫描重复」','会找出重复组与临时残留文件，删除前先预览');
@@ -8878,6 +8892,18 @@ class Handler(BaseHTTPRequestHandler):
 
             threading.Thread(target=_retry, daemon=True).start()
             return self._send(200, {"job": nid, "total": len(items)})
+
+        # ---- 移除任务（同步删掉落盘记录，否则刷新后卡片会自己回来）----
+        if u.path == "/api/job/remove":
+            from . import jobs as _jobs6
+
+            ids = body.get("ids")
+            if ids is None:
+                ids = [body.get("id")] if body.get("id") else []
+            if not isinstance(ids, list):
+                ids = [ids]
+            n = _jobs6.forget([str(x) for x in ids if x])
+            return self._send(200, {"removed": n})
 
         return self._send(404, {"error": "not found"})
 

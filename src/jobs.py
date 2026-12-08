@@ -228,6 +228,24 @@ def cancel(jid):
     return False
 
 
+def forget(ids):
+    """从任务中心彻底移除（含落盘记录），用于卡片「移除」/「清空队列」。
+    不删日志文件以外的任何东西，返回实际移除的条数。"""
+    if isinstance(ids, str):
+        ids = [ids]
+    ids = [x for x in (ids or []) if x]
+    if not ids:
+        return 0
+    with _LOCK:
+        n = 0
+        for jid in ids:
+            if _JOBS.pop(jid, None) is not None:
+                n += 1
+        if n:
+            _save_locked()
+        return n
+
+
 def is_canceled(jid):
     with _LOCK:
         j = _JOBS.get(jid)

@@ -8341,3 +8341,45 @@ console 0   库内 mp3 仍 5188
 `jobs` 这种进度缓存看着像"临时数据"，但「重试失败项」把它的生命周期变成了跨会话资产 —— 不落盘，功能就只在某个时间窗口里存在。
 另：`_cache/` 已在 `.gitignore`，落盘不会把测试数据提交进仓库。
 
+---
+
+## 卡片「移除」/「清空队列」同步删除持久化记录
+
+上轮把任务落盘之后，立刻出现新缺陷：卡片上的「移除」只删 DOM 与内存 Map，**`jobs.json` 里的记录还在** —— 刷新页面或重进「批量」页，`restoreJobs()` 又会把它捞回来，变成"删不掉的任务"。
+
+### 后端
+- `jobs.forget(ids)`：从 `_JOBS` 弹出并立即 `_save_locked()` 落盘；支持单个 id 或列表，返回实际移除条数
+- 新增 `POST /api/job/remove {ids:[…]}`（也兼容单个 `id`），返回 `{"removed": n}`
+
+### 前端
+- `jobRemove(jid)`：关 SSE → 删 Map → 删卡片 → **`POST /api/job/remove`**；若移除后已无卡片，回到空态
+- `#bclear`（清空队列）：先收集 `#jobbox .jcard` 上的全部 id（含 `restoreJobs` 捞回来的历史卡），再一次性 `POST /api/job/remove {ids}` 删除；并把 `_jobsRestored = true`，本次会话不再自动恢复
+
+### 验收
+**移除路径**
+```
+造 1 个失败任务 → 进批量页恢复卡片(restored_before=true)
+点「移除」 → 卡片消失、空态回归(empty_state_back=1)
+刷新页面重进批量页 → restored_after_reload=false     ← 这正是本轮要守的线
+/api/jobs = []，jobs.json 里无该 id
+console 0
+```
+**清空路径**
+```
+造 2 个任务 → 恢复 2 张卡 → 点「清空队列」
+cards_after=0，空态接管(empty=1)
+刷新重进 → cards_after_reload=0
+/api/jobs=[]，jobs.json rows=0
+console 0
+```
+库内 mp3 仍 5188　CSS 442/442
+截图 `docs/shots/queue_restore_jobs.png`（多卡 + 各自「移除/重试失败」）、`docs/shots/queue_clear_jobs.png`（清空后空态）
+
+### 回归注意
+`_e2e_r25b.py`（跨重启持久化）依赖它自己 `r25a` 造出的任务 id。本轮清空测试把任务库清干净后，直接跑 r25b 会报「重启后任务丢失」——
+**这不是回归，是测试工件过期**。正确跑法是 `r25a → 重启 → r25b` 成套执行；重跑后两特性（持久化 + 移除即删）共存通过。
+
+### 纪律沉淀
+凡是"把内存数据落盘以便恢复"的功能，**删除路径必须同步落盘**，否则恢复逻辑会把它变成删不掉的幽灵。
+一句话检查法：*这个删除按钮，刷新之后还生效吗？*
+
