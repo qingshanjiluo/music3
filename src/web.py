@@ -1234,6 +1234,20 @@ body._nosplabel .mtspark-lastval{display:none}
     <span class="n" id="favcount"></span>
   </div>
   <div class="msg" id="favmsg" role="status" aria-live="polite"></div>
+  <div class="libfilter" id="favfilter">
+    <span class="lf-t">筛选</span>
+    <input type="text" id="favq" placeholder="标题 / 歌手关键词">
+    <span class="lf-t">排序</span>
+    <select id="favsort" aria-label="收藏排序">
+      <option value="new">最近收藏</option>
+      <option value="title">标题 A→Z</option>
+      <option value="artist">歌手 A→Z</option>
+      <option value="source">来源</option>
+    </select>
+    <label class="chk"><input type="checkbox" id="favonlydl"> 只看已下载</label>
+    <button class="ghost sm" id="favreset">重置</button>
+    <span class="lf-info" id="favinfo"></span>
+  </div>
   <div id="favlist"></div>
 </div>
 
@@ -2990,19 +3004,49 @@ $('#linkgo').onclick = async ()=>{
   }catch(e){ setMsg($('#msg'),'失败: '+e,'bad'); }
 };
 
-/* ---------- 收藏页渲染 ---------- */
-async function favLoad(){
-  try{
-    const d = await (await fetch('/api/favs')).json();
-    const items = d.items||[];
-    $('#favcount').textContent = '共 '+items.length+' 首';
-    window._favItems = items.map(x=>({rel:x.rel||'', title:x.title, artists:x.artists,
-      source:x.source, duration:+x.duration||0, q:x.q, n:x.n}));
-    if(!items.length){
-      $('#favlist').innerHTML = emptyBox('★', '还没有收藏', '在搜索结果或曲库卡片上点 ★ 加入', '收藏跨页保留，刷新不丢');
-      return;
-    }
-    $('#favlist').innerHTML = items.map((x,i)=>`
+/* ---------- 收藏页渲染（带筛选/排序） ---------- */
+let _favSort = 'new', _favQ = '', _favOnlyDl = false;
+function _favVis(){
+  const all = (window._favItems || []).map((x,i)=>({x, i}));   // 保留原始下标，按钮才打得准
+  const q = (_favQ || '').trim().toLowerCase();
+  let v = all.filter(({x})=>{
+    if(_favOnlyDl && !x.rel) return false;
+    if(!q) return true;
+    return (((x.title||'') + ' ' + (x.artists||'')).toLowerCase().indexOf(q) >= 0);
+  });
+  const by = {
+    new:    (a,b)=> String(b.x.at||'').localeCompare(String(a.x.at||'')),
+    title:  (a,b)=> String(a.x.title||'').localeCompare(String(b.x.title||''), 'zh'),
+    artist: (a,b)=> String(a.x.artists||'').localeCompare(String(b.x.artists||''), 'zh'),
+    source: (a,b)=> String(a.x.source||'').localeCompare(String(b.x.source||'')),
+  }[_favSort];
+  if(by) v.sort(by);
+  return v;
+}
+function favRender(){
+  const total = (window._favItems||[]).length;
+  const info = $('#favinfo');
+  if(!total){
+    if(info) info.textContent = '';
+    $('#favcount').textContent = '共 0 首';
+    $('#favlist').innerHTML = emptyBox('★', '还没有收藏', '在搜索结果或曲库卡片上点 ★ 加入', '收藏跨页保留，刷新不丢');
+    return;
+  }
+  const vis = _favVis();
+  $('#favcount').textContent = '共 ' + total + ' 首' + (vis.length !== total ? ('（显示 ' + vis.length + '）') : '');
+  if(info){
+    const bits = [];
+    if((_favQ||'').trim()) bits.push('关键词「' + _favQ.trim() + '」');
+    if(_favOnlyDl) bits.push('只看已下载');
+    info.textContent = bits.length ? ('筛选中：' + bits.join(' · ')) : '';
+  }
+  if(!vis.length){
+    $('#favlist').innerHTML = '<div class="favrow"><div class="ftxt">' +
+      '<div class="ft1">没有符合筛选条件的收藏</div>' +
+      '<div class="ft2">换个关键词，或取消「只看已下载」</div></div></div>';
+    return;
+  }
+  $('#favlist').innerHTML = vis.map(({x,i})=>`
       <div class="favrow">
         <div class="ftxt">
           <div class="ft1">${esc(x.title||x.rel||'')}</div>
@@ -3014,8 +3058,28 @@ async function favLoad(){
           <button class="ghost sm" onclick="favDel('${esc(x.key||'')}')" aria-label="移除收藏">✕</button>
         </div>
       </div>`).join('');
+}
+async function favLoad(){
+  try{
+    const d = await (await fetch('/api/favs')).json();
+    window._favItems = (d.items||[]).map(x=>({rel:x.rel||'', title:x.title, artists:x.artists,
+      source:x.source, duration:+x.duration||0, q:x.q, n:x.n, key:x.key, at:x.at}));
+    favRender();
   }catch(e){ setMsg($('#favmsg'),'加载失败: '+e,'bad'); }
 }
+/* 筛选/排序控件绑定 */
+(function(){
+  const q=$('#favq'), so=$('#favsort'), od=$('#favonlydl'), rs=$('#favreset');
+  if(!q || !so) return;
+  q.oninput = ()=>{ _favQ = q.value; favRender(); };
+  so.onchange = ()=>{ _favSort = so.value || 'new'; favRender(); };
+  if(od) od.onchange = ()=>{ _favOnlyDl = !!od.checked; favRender(); };
+  if(rs) rs.onclick = ()=>{
+    _favQ=''; _favSort='new'; _favOnlyDl=false;
+    q.value=''; so.value='new'; if(od) od.checked=false;
+    favRender();
+  };
+})();
 async function favDel(key){
   await fetch('/api/favs?act=remove&key='+encodeURIComponent(key));
   favLoad();
