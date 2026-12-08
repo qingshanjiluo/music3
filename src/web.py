@@ -656,6 +656,9 @@ body._nosplabel .mtspark-lastval{display:none}
 .minitrack{display:inline-block;width:58px;height:7px;border-radius:4px;
   background:rgba(47,79,68,.12);vertical-align:middle;overflow:hidden}
 .miniba{display:block;height:100%;border-radius:4px;background:var(--acc);opacity:.75}
+/* 曲库分布里可点击的目录名 */
+.dirlink{color:var(--fg);text-decoration:none;border-bottom:1px dashed rgba(47,79,68,.45);cursor:pointer}
+.dirlink:hover{color:var(--acc);border-bottom-color:var(--acc)}
 @media (max-width:760px){.singerbox{width:92vw;height:82vh}.upvids{grid-template-columns:repeat(auto-fill,minmax(140px,1fr))}}
 /* 通用搜索筛选行（分数/来源/排序） */
 #sfilter{gap:8px}
@@ -3866,7 +3869,8 @@ async function stLib(){
       const pct = s.count/denom*100;
       return `<tr>
         <td>${i+1}</td>
-        <td>${esc(s.name)}<div class="n">${(s.bytes/1073741824).toFixed(2)} GB</div></td>
+        <td><a class="dirlink" href="javascript:void(0)" onclick="stGoDir('${esc(s.sub||'').replace(/'/g,"\\'")}')"
+               title="在曲库中打开：${esc(s.sub||'')}">${esc(s.name)}</a><div class="n" title="${esc(s.sub||'')}">${esc(s.sub||'')} · ${(s.bytes/1073741824).toFixed(2)} GB</div></td>
         <td class="sc hi">${s.count}</td>
         <td class="n">${(s.bytes/1048576).toFixed(0)} MB</td>
         <td class="n"><span class="minitrack"><span class="miniba" style="width:${Math.max(3,Math.round(pct))}%"></span></span> <span class="n">${pct.toFixed(1)}%</span></td>
@@ -3901,6 +3905,17 @@ async function stTable(){
   }catch(e){}
 }
 function stSetTab(t){ stTab=t; stLoad(); }
+/* 曲库分布里点目录 → 切到曲库页并打开该子目录 */
+function stGoDir(sub){
+  setTab('b');
+  const go = ()=>{ if(typeof openDir==='function') openDir(sub||''); };
+  // 曲库页首次进入会拉分类片，等它起来再下钻，避免被随后的 loadChips 覆盖
+  if(!document.querySelector('#chips .chip')){
+    setTimeout(go, 400);
+  }else{
+    go();
+  }
+}
 function stPlay(i){
   const x = stData[i]; if(!x) return;
   play(x.rel, x.title, x.artists);
@@ -8305,6 +8320,9 @@ class Handler(BaseHTTPRequestHandler):
                     for r in rows:
                         rel = (r.get("rel") or "").replace("\\", "/")
                         parts = [p for p in rel.split("/") if p]
+                        # 分组键用「完整父目录路径」，显示名用最后一段：
+                        # 否则 _归档_封存/英文歌 与 投稿/英文歌 会并成一行，点击也无法定位
+                        subp = "/".join(parts[:-1])
                         name = parts[-2] if len(parts) >= 2 else "未分类"
                         sz = int(r.get("size") or 0)
                         total_bytes += sz
@@ -8313,7 +8331,8 @@ class Handler(BaseHTTPRequestHandler):
                             if mb >= lo and (hi is None or mb < hi):
                                 buckets[k] += 1
                                 break
-                        d = dirmap.setdefault(name, {"name": name, "count": 0, "bytes": 0})
+                        d = dirmap.setdefault(subp, {"name": name, "sub": subp,
+                                                     "count": 0, "bytes": 0})
                         d["count"] += 1
                         d["bytes"] += sz
                     dirs = sorted(dirmap.values(), key=lambda x: -x["count"])[:20]
