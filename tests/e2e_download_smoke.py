@@ -4,8 +4,11 @@
 用途：上上轮的生产事故（镜像没装 yt-dlp）说明"站点能开 ≠ 功能可用"，
 回归必须有一条真的把歌下下来的用例。用完即删，绝不动用户曲库。
 """
-import os, shutil, time
+import os, shutil, sys, time
 import requests as rq
+
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import guard_library as _guard   # 曲库守卫：跑完必须零增删
 
 B = "http://127.0.0.1:8420"
 EMAIL, PW = "sifangzhiji@qq.com", "Pipi20100817"
@@ -26,6 +29,9 @@ S.post(B + "/api/login", json={"email": EMAIL, "password": PW}, timeout=10)
 before = S.get(B + "/api/stats", params={"act": "library"}, timeout=180).json()
 n_before = before.get("total")
 print("基线：曲库 %s 首，%.2f GB" % (n_before, (before.get("bytes") or 0) / 1073741824))
+
+# 曲库守卫：记下全量音频清单，跑完比对（防止像上次那样把测试歌写进 投稿/）
+_guard.do_snap(_guard.DEFAULT_ROOT, _guard.DEFAULT_STATE)
 
 if os.path.isdir(ABS):
     shutil.rmtree(ABS, ignore_errors=True)
@@ -83,3 +89,7 @@ print("清理后：曲库 %s 首" % n_after)
 assert n_after == n_before, "曲库数量变了：%s -> %s" % (n_before, n_after)
 
 print("ALL GREEN | 任务 done · 真实 mp3 %.1f KB · 落到 %s · 清理后曲库回到 %s 首" % (size / 1024, SUB, n_after))
+
+# 守卫复核：曲库必须零增删改（_e2e_dl 已删，所以这里应当干净）
+_rc = _guard.do_check(_guard.DEFAULT_ROOT, _guard.DEFAULT_STATE, show=20)
+assert _rc == 0, "曲库守卫失败：测试动到了用户曲库，见上方路径"

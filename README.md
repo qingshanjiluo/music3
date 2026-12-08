@@ -9154,3 +9154,46 @@ python -X utf8 tests\gate.py                    # 每轮必跑
 python -X utf8 tests\e2e_download_smoke.py       # 动下载/源相关代码时跑
 ```
 
+---
+
+## 曲库守卫：`tests/guard_library.py`（测试绝不许动用户数据）
+
+### 我自己踩的坑（先说结论）
+上轮为了 "快速造一个失败任务" 顺手发了一次 `/api/queue {keywords:["zzzz不存在的歌zzzz"]}`，**没有传 `dest`** —— 于是它落到默认的 `投稿/QQ音乐/`，把「赵英俊 - 世界上不存在的歌」675KB 写进了用户曲库（5188 → 5189）。
+整条测试链全绿，没人报错。我是靠核对基线数量才发现的，文件已按精确路径删除、库回到 5188。
+
+更讽刺的是：那个"垃圾关键词"其实命中得很合理 —— 关键词里含「不存在的歌」，QQ 就搜到歌名含「不存在的歌」的真歌。**应用行为没错，错的是我的测试写法。**
+
+### 守卫做法
+`tests/guard_library.py`：扫全库音频（mp3/flac/m4a/wav/ape/ogg）→ 记 `相对路径 → 字节数`
+```
+python -X utf8 tests/guard_library.py snap      # 记基线（写到 _cache/_lib_snapshot.json，gitignore）
+python -X utf8 tests/guard_library.py check     # 比对；有增/删/改 → 逐个打印 + exit 1
+```
+- 打印三类差异：`+` 新增 / `-` 删除 / `~` 大小变化，每条带路径（新增带 KB）
+- **只报告不自动清理** —— 自动删才是真危险，清理必须人确认
+- `check` 失败等于"测试污染了用户库"，本次验收即失败
+
+### 已内置到下载冒烟
+`tests/e2e_download_smoke.py` 现在开头 `snap`、结尾 `check` 并断言 `==0`，所以单独跑它也安全。
+
+### 口径提醒
+- `guard` 统计**全部音频格式** = **5311 首 / 47.87GB**
+- 而 `/api/stats` 的 `total` 只算 **mp3** = **5188 首 / 35.76GB**
+
+两个数字都没错，只是范围不同。**断言时不要混用**（我上轮就是拿 mp3 基线去比全格式，才多绕了一圈）。
+
+### 实测
+```
+snap    → 基线 5311 首 47.87GB
+check   → ALL GREEN 零增删改
+故意造 D:\音乐\_guard_probe\probe.mp3 → 「新增 1 个 + _guard_probe/probe.mp3」exit=1
+删掉后  → ALL GREEN exit=0
+带守卫的全量冒烟 → done ok=1 · 8.6MB · 清理后 5188 首 · 守卫 ALL GREEN · 全程 36.2s
+```
+
+### 纪律（写死）
+1. **任何会落盘的测试必须显式传 `dest` 到 `_e2e_*` 临时子目录**，绝不依赖默认目录
+2. 测试前后各跑一次 `guard_library.py`；差异必须人工确认
+3. 断言曲库数量前先确认口径（mp3 还是全格式）
+
