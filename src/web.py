@@ -1210,13 +1210,14 @@ body._nosplabel .mtspark-lastval{display:none}
 <div class="pane" id="p-h" role="tabpanel" aria-labelledby="tab-h" tabindex="-1">
   <div class="bar">
     <button class="ghost" id="hreload">刷新</button>
+    <button class="ghost sm" id="hprune" title="删除那些文件已不存在的历史记录">清理失效</button>
     <button class="danger sm" id="hclear">清空历史</button>
     <span class="n" id="hcount"></span>
   </div>
   <div class="msg" id="hmsg" role="status" aria-live="polite"></div>
   <table><thead><tr>
     <th style="width:36px">#</th><th>标题</th><th style="width:120px">歌手</th>
-    <th style="width:130px">时间</th><th style="width:56px">操作</th>
+    <th style="width:130px">时间</th><th style="width:96px">操作</th>
   </tr></thead><tbody id="htb"></tbody></table>
 </div>
 
@@ -6641,10 +6642,24 @@ async function loadHistory(){
       <td>${esc(x.title||x.rel.split(/[\\\\/]/).pop())}</td>
       <td class="n">${esc(x.artists||'')}</td>
       <td class="n"><span title="${esc(absTime(x.at))}">${esc(relTime(x.at))}</span></td>
-      <td><button class="ghost sm" onclick="playHist(${i})">播放</button></td>
+      <td><button class="ghost sm" onclick="playHist(${i})">播放</button><button class="ghost sm" onclick="histDel(${i})" title="从播放历史删除这一条" aria-label="删除这条历史">✕</button></td>
     </tr>`).join('');
     setMsg($('#hmsg'), items.length? '' : '还没有播放记录');
   }catch(e){ setMsg($('#hmsg'),'失败: '+e,'bad'); }
+}
+async function histDel(i){
+  const L = window._histList||[];
+  const t = L[i];
+  if(!t) return;
+  const name = t.title || String(t.rel||'').split(/[\\/]/).pop();
+  if(!confirm('从播放历史里删除「'+name+'」？\n（只删记录，不动文件）')) return;
+  try{
+    setMsg($('#hmsg'), '删除中…');
+    const d = await (await fetch('/api/history?remove='+encodeURIComponent(t.rel))).json();
+    const left = (d.items||[]).length;
+    await loadHistory();
+    setMsg($('#hmsg'), '已删除 1 条，剩余 '+left+' 条', 'ok');
+  }catch(e){ setMsg($('#hmsg'),'删除失败: '+e,'bad'); }
 }
 function playHist(i){
   const L = window._histList||[];
@@ -6656,6 +6671,17 @@ $('#hclear').onclick = async()=>{
   if(!confirm('清空全部播放历史？')) return;
   await fetch('/api/history?clear=1');
   loadHistory();
+};
+$('#hprune').onclick = async()=>{
+  if(!confirm('清理「文件已不存在」的历史记录？（只删记录，不动文件）')) return;
+  try{
+    setMsg($('#hmsg'), '清理中…');
+    const d = await (await fetch('/api/history?prune=1&limit=200')).json();
+    await loadHistory();
+    const n = d.pruned||0;
+    setMsg($('#hmsg'), n ? ('已清理 '+n+' 条失效记录，剩余 '+(d.kept||0)+' 条') : '没有失效记录，无需清理',
+           n ? 'ok' : '');
+  }catch(e){ setMsg($('#hmsg'),'清理失败: '+e,'bad'); }
 };
 
 /* ---------- 批量（SSE，多任务并发） ---------- */
@@ -8067,6 +8093,10 @@ class Handler(BaseHTTPRequestHandler):
                 rm = g("remove", "")
                 if rm:
                     covercache.history_remove(rm)
+                if g("prune", "") == "1":
+                    keep, dropped = covercache.history_prune_missing(library.DEFAULT_ROOT)
+                    return self._send(200, {"items": covercache.history_list(int(g("limit", "100"))),
+                                            "pruned": dropped, "kept": keep})
                 return self._send(
                     200,
                     {"items": covercache.history_list(int(g("limit", "100")))},

@@ -172,3 +172,21 @@ def history_remove(rel):
     with _LOCK:
         items = [x for x in _load_history() if x.get("rel") != rel]
         return _save_history(items)
+
+
+def history_prune_missing(root):
+    """批量清理「文件已不存在」的历史记录。返回 (保留数, 删除数)。"""
+    with _LOCK:
+        keep, dropped = [], 0
+        for x in _load_history():
+            rel = (x.get("rel") or "").replace("\\", os.sep).replace("/", os.sep)
+            try:
+                ok = bool(rel) and os.path.exists(os.path.join(root, rel))
+            except Exception:
+                ok = False
+            if ok:
+                keep.append(x)
+            else:
+                dropped += 1
+        _save_history(keep)
+        return len(keep), dropped

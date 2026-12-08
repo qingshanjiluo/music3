@@ -8170,3 +8170,36 @@ console 0 错误   CSS 440/440
 同一脚本作用域内直接用裸 `_sfull` 即可（round 8 的 E2E 也是这么写的，我这次图省事写成 `window.` 反而踩坑）。
 **规则**：页面内 `let/const` 声明的顶层状态只能裸名访问；只有 `var` 和显式 `window.x = …` 才在 `window` 上。E2E 的 `page.evaluate` 同理。
 
+---
+
+## 历史页：单条删除 + 批量清理失效
+
+历史页原本只有「刷新 / 清空历史」，想删掉某一条误播记录只能整表清空。
+
+### 后端
+- `/api/history` 早已支持 `remove=<rel>` 与 `clear=1`，本轮**只补一个 `prune=1`**：调用新增的 `covercache.history_prune_missing(root)`，逐条判断 `rel` 对应文件是否还存在，保留存在的、丢掉失效的，返回 `{items, pruned, kept}`。
+- `history_prune_missing` 在 `_LOCK` 内完成「读-筛-写」，写盘走原有原子 `_save_history`（先写 `.tmp` 再 `os.replace`）。
+- **只动记录，不动文件** —— 这是最关键的安全边界，E2E 专门断言了删除后 `hist 甲.mp3`、清理后 `hist 乙.mp3` 都还在。
+
+### 前端
+- 每行「操作」列从单个「播放」变为 `播放` + `✕`（`title="从播放历史删除这一条"`，`aria-label` 同）；点击 `histDel(i)` → `confirm('从播放历史里删除「名」？（只删记录，不动文件）')` → `GET /api/history?remove=<rel>` → `loadHistory()` → 提示「已删除 1 条，剩余 N 条」
+- 工具栏加「清理失效」（`#hprune`）→ `confirm` → `GET /api/history?prune=1&limit=200` → `loadHistory()` → 提示「已清理 N 条失效记录，剩余 M 条」或「没有失效记录，无需清理」
+- 「操作」列宽 56px → **96px**（两个按钮原先被挤成竖排）
+
+### 验收
+```
+预置 3 条（hist 甲 / hist 乙 / 已删除的歌[指向不存在文件]）
+初始：3 行、3 个删除按钮、共 3 条
+删「hist 甲」→ 2 行，提示「已删除 1 条，剩余 2 条」，_histList 剩 [已删除的歌, hist 乙]，
+              hist 甲.mp3 仍在磁盘 ✔
+清理失效   → 1 行，提示「已清理 1 条失效记录，剩余 1 条」，hist 乙.mp3 仍在 ✔
+清空历史   → 0 行，提示「还没有播放记录」
+console 0 错误   CSS 440/440
+```
+截图 `docs/shots/history_delete.png`
+
+### 测试坑：行序不能靠 index 猜
+E2E 首跑失败在「清理失效」步骤等不到 1 行。原因：`history_add` 是**插到最前**，我按 `[hist 甲, hist 乙, 已删除的歌]` 的直觉去点 `.first()`，实际点掉的是那条**失效记录**，于是 prune 无可清理、行数停 2。
+**修法**：按内容定位行 —— `#htb tr:has-text('hist 甲') button[title*='历史']`，不再依赖顺序。
+**纪律**：列表类 E2E 一律按内容/属性定位；只有和渲染顺序强耦合时才用 nth()，且要先断言行序。
+
