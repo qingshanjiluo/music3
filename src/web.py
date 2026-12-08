@@ -1597,6 +1597,7 @@ $$('.tab').forEach(t=>t.onclick=()=>{
     if($('#favlist') && $('#favlist').children.length) _restoreScroll('f');
     else favLoad().then(()=>_restoreScroll('f'));
   }
+  if(p==='q') restoreJobs();     // 批量页：把重启前/上一轮的任务卡片捞回来
 });
 
 /* ---------- 播放器 ---------- */
@@ -6890,6 +6891,28 @@ function bfolderClose(){
 }
 /* ---------- 批量页冷启动空态 ---------- */
 $('#jobbox').innerHTML=emptyBox('⇩','还没有下载任务','多行或逗号分隔关键词 → 每词下载几首 → 点「开始下载」','下载进度、成功/跳过/失败实时显示在这张卡片上','<button class="ghost sm" onclick="_focusKw()">填关键词</button>');
+/* 会话级只捞一次；重启/刷新后靠它把最近任务（含失败清单）恢复成卡片 */
+let _jobsRestored = false;
+async function restoreJobs(force){
+  const box = $('#jobbox');
+  if(!box || (_jobsRestored && !force)) return;
+  try{
+    const d = await (await fetch('/api/jobs?limit=12')).json();
+    const rows = (d.jobs||[]).filter(j=>j.kind==='queue' || j.kind==='queue-retry');
+    let n = 0;
+    rows.slice().reverse().forEach(j=>{          // 旧→新，新的 prepend 后落到最上
+      if(!j.id || document.getElementById('jc-'+j.id)) return;
+      if(j.state === 'running') return;          // 真正在跑的由本页 subscribe 负责
+      const m = j.meta || {};
+      jobMeta.set(j.id, {keywords: m.keywords || [], n: m.n || 1,
+                         workers: m.workers || 3, bili: !!m.bili, dest: m.dest || ''});
+      subscribe(j.id, j.total || 1, m.keywords || []);
+      n++;
+    });
+    _jobsRestored = true;
+    if(n) setMsg($('#msg'), '已载入最近 ' + n + ' 个任务（失败的卡片可点「重试失败」）', 'ok');
+  }catch(e){ /* 恢复失败不影响新建任务 */ }
+}
 function subscribe(jid, total, keywords){
   const meta=jobMeta.get(jid)||{keywords:keywords||[],n:1,workers:3,bili:false,dest:''};
   const kws=meta.keywords||keywords||[];
@@ -6921,6 +6944,8 @@ function subscribe(jid, total, keywords){
     </div>
   `;
   $('#jobbox').prepend(card);
+  const _box=$('#jobbox');
+  if(_box.querySelector('.empty')) _box.querySelectorAll('.empty').forEach(e=>e.remove());   // 有卡片就别再挂空态
 
   const es=new EventSource('/api/job/sse?id='+jid);
   jobMap.set(jid,{es});
@@ -6948,6 +6973,7 @@ function subscribe(jid, total, keywords){
       const label = s.state==='running' ? '运行中'
                   : s.state==='done' ? '完成'
                   : s.state==='canceled' ? '已取消'
+                  : s.state==='interrupted' ? '已中断'
                   : s.state==='error' ? '出错'
                   : (s.state||'');
       jst.textContent = label;
@@ -6971,7 +6997,6 @@ function subscribe(jid, total, keywords){
   es.addEventListener('done',ev=>{
     const d=JSON.parse(ev.data);
     _jpaint(d);                    // done 事件也可能带计数（已结束任务），同步一次
-    const js=$j('js-'+jid); if(js) js.textContent=d.state==='done'?'完成':(d.state||'');
     const jp=$j('jp-'+jid); if(jp) jp.style.width='100%';
     $('#bstop').disabled=true;
     /* es 是 const，不能赋 null —— 只 close + 从 jobMap 摘除 */
@@ -8773,7 +8798,9 @@ class Handler(BaseHTTPRequestHandler):
 
             from . import jobs
 
-            jid = jobs.create("queue", total=len(kws), meta={"n": n, "workers": workers})
+            jid = jobs.create("queue", total=len(kws),
+                              meta={"n": n, "workers": workers,
+                                    "keywords": kws[:20], "bili": bili, "dest": dest})
             jobs.log(jid, "任务创建：%d 个关键词，并发 %d" % (len(kws), workers))
 
             def work():

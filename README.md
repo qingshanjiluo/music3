@@ -8296,3 +8296,48 @@ retry_visible=true  retry_text="重试失败 1"      console 0
 一次 `document.getElementById('x-'+id+'-'+id)` 的空引用 + `if(el)` 守卫，就能让整块 UI 静默失效很久而不报错。
 **排查法**：拿 API 真值与该 DOM 的 textContent 对一次，不一致就顺着 id 拼装查，而不是怀疑后端。
 
+---
+
+## 任务中心持久化：重启后任务卡片与「重试失败项」仍在
+
+上一轮做完「重试失败项」后立刻发现一个硬伤：`jobs` 全在内存里，**服务一重启任务就全空**，失败清单随之消失 —— 也就是说那个功能只在"页面没关、服务没重启"的窗口里有效。
+
+### 后端（`jobs.py`）
+- 落盘文件：`<cache_dir>/jobs.json`（`cache_dir` 取 `config.json`，缺省回落到包旁的 `_cache/`）
+- 写入时机：`create` / `finish` / `cancel` / `set_meta` 各写一次；`log()` 每 8 个版本号写一次（够新，又不至于每行日志都刷盘）
+- 写入方式：`.tmp` → `os.replace()` 原子替换，失败静默（持久化不是关键路径）
+- 容量：`MAX_PERSIST = 30` 条，每任务保留最后 60 行日志
+- **重启语义**：导入时 `_load_persisted()` 读盘；磁盘上仍标 `running` 的记录会被改写成 **`interrupted`**，并附 `error="服务重启，任务已中断"` —— 不假装还在跑
+- 损坏文件容错：JSON 坏掉就当作空，不抛异常
+
+### 前端
+- `restoreJobs()`：进「批量」页时拉 `/api/jobs?limit=12`，把 `queue` / `queue-retry` 类型的**已结束**任务重新 `subscribe()` 成卡片（真正在跑的交给本页新建流程），一次会话只捞一次（`_jobsRestored`）
+- `/api/queue` 建任务时把 `keywords / bili / dest` 一并写进 `meta`，恢复出来的卡片标题才不是清一色「批量下载」
+- `_jpaint()` 增加 `interrupted → 已中断` 映射；`jstate-*` 配色沿用 error 一档
+- **顺手修**：有卡片时移除 `#jobbox` 里的空态（原先卡片与「还没有下载任务」并存，截图上就是两层）
+- **顺手修**：`done` 事件里残留的裸状态赋值（`d.state` 直接写进徽标）会把 `error` 原样显示成 `error`，删掉该行，统一走 `_jpaint`
+
+### 验收
+**单测**（隔离进程 + 临时 `cache_dir`，不碰真实 `_cache`）
+```
+create/finish 后立即落盘：rows=[(id,'done',1)]
+注入一条 running 记录再重新导入 → state=interrupted，error="服务重启，任务已中断"
+落盘条数被截断到 MAX_PERSIST
+jobs.json 写成非法 JSON → 加载容错，不抛异常
+```
+**跨重启 E2E**（造任务 → 杀进程重启 → 验证）
+```
+重启后 /api/jobs: [('7343df166cbb','done',1), …]        任务没丢
+/api/job?id=7343df166cbb: state=done fail=1 lines=7     失败清单与日志都还在
+POST /api/queue/retry → {'job':'8166…','total':1}        跨重启重试可用，跑完 1/1
+UI: 打开批量页自动恢复 5 张卡片；本任务卡 badge=完成 fail=1 重试失败 1 可见；
+    #jobbox .empty = 0（空态已清）；提示「已载入最近 5 个任务」
+console 0   库内 mp3 仍 5188
+```
+截图 `docs/shots/queue_restore_jobs.png`（多张恢复卡：出错/完成各自配色与「重试失败 N」）　CSS 442/442
+
+### 纪律沉淀
+「内存态功能」上线前先问一句：**服务重启后它还成立吗**。
+`jobs` 这种进度缓存看着像"临时数据"，但「重试失败项」把它的生命周期变成了跨会话资产 —— 不落盘，功能就只在某个时间窗口里存在。
+另：`_cache/` 已在 `.gitignore`，落盘不会把测试数据提交进仓库。
+
