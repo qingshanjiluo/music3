@@ -9065,3 +9065,42 @@ ffmpeg            → 7.1.6
 - `musicdl==2.13.6` 是硬 pin，长期会挡升级；等有闲时改成 `>=` 并在构建期自检里加一条 `python -c "import musicdl"`。
 - 镜像 1.07GB 偏大（musicdl 拖了一堆 av/cryptography/nodejs-wheel）。后续可考虑多阶段构建或拆可选依赖。
 
+---
+
+## 三源「测试连接」：QQ 判链路、网易云判身份、B站判身份+yt-dlp
+
+上轮只给 B站 加了自查按钮，QQ 和网易云的 Cookie 仍然是"填了不知道有没有用"。
+
+### 实现
+- 端点统一成 `POST /api/src/test {source, cookie}`（`/api/bili/test` 保留为别名，老脚本不炸）
+- **探针放在源模块里**（`src_qq.probe()` / `src_netease.probe()`），因为"该打哪个接口、带什么 header"是各源自己的知识：
+  - `src_netease.probe()` → `api/nuser/account/get`：`code==200 && account` 即已登录，回 `nickname/uid`；否则区分「未配置 MUSIC_U」与「已配置但无效/过期」
+  - `src_qq.probe()` → 复用 `search()` 的 `_payload + _U.sign + _ENDPOINT`，判**搜索链路是否通**并回报条数与首条。QQ 没有一个廉价的"谁登录了"接口，所以这里只说清"链路可用 + 是否带了 Cookie"，**不假装能判定登录态**
+- **专用 session**：两个 probe 都新建 `requests.Session()` 并 `update(_S.headers)`，绝不动共享 `_S` —— 用户在设置页点按钮时，不能影响正在跑的搜索/下载的登录态
+- 前端：QQ/网易云 Cookie 框下各加「测试连接」+ 结论行，与 B站共用 `window.srcTest(source)`
+- 响应统一带 `source` 字段，前端据此给 B站 分支追加 `· yt-dlp 可用 <ver>`
+
+### 途中踩的两个坑
+1. **`srcTest` 被嵌进了设置初始化函数里** → 内联 `onclick="srcTest('qq')"` 解析不到（内联事件只从全局找标识符）。第一次 E2E 直接 30 秒超时在 `typeof srcTest==='function'`。修法：把函数提到顶层并 `window.srcTest = async function(...)`。
+   **纪律**：任何被内联 `onclick="..."` 引用的函数必须挂在 `window` 上（`const`/嵌套函数都不可见）。
+2. 移动代码时多留了一个 `}` → 整个页面脚本解析失败（`Unexpected token '}'`），所有全局函数一起消失。`python -c ast.parse` 查不出来（那是 HTML 里的 JS）。
+   **修法/新工具**：本轮起用 `node --check` 校验从 `PAGE` 里抽出的 `<script>` 块。已写成 `D:\Temp\_jscheck.py`（正则抽 `<script>…</script>` → 逐块 `node --check`）。以后改前端必跑这一步。
+
+### 验收
+```
+API  qq匿名      ok=True   1.9s  "搜索可用：3 条（首条 周杰伦 - 晴天）· 匿名"
+     网易匿名     ok=False  1.1s  "未配置 MUSIC_U —— 匿名只能搜到翻唱，版权原唱拿不到"
+     网易假ck     ok=False  1.1s  "未登录 —— MUSIC_U 无效或已过期"
+     bili匿名     ok=False  1.7s  "未配置 Cookie…" + ytdlp_ok=true
+UI   三个「测试连接」都在位；三条结论各自正确（截图三栏同屏）
+     测试后按钮全部恢复可用；**qq/netease/bili 三个 cookie 配置前后完全一致**（零写盘）
+console 0   CSS 453/453   node --check 通过
+回归：全站 7 tab + r42 B站测试 + r41 导出 全绿
+```
+截图 `docs/shots/settings_src_test.png`
+
+### 语义边界（写清避免误读）
+- QQ 按钮**不证明登录态**，只证明"搜索能用 + Cookie 已按你填的带上"。要判真实登录得走 vkey 取链，成本高且会拉版权曲。
+- 网易云按钮判的是**账号身份**（MUSIC_U 有效性），不判"能不能下版权曲"——后者还要看会员与地区。
+- 三个按钮都不改配置：想生效仍要「保存设置」。
+

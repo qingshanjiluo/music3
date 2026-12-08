@@ -197,6 +197,38 @@ def cover_url(mid=None, album_mid=None, size=800):
     return ""
 
 
+def probe(cookie="", timeout=15):
+    """用给定 cookie 打一次搜索接口（与 search() 同一端点/签名），返回 (ok, detail)。
+
+    走专用 session，不动共享 _S；QQ 没有"谁登录了"的廉价接口，
+    所以这里判的是**搜索链路是否通**，并把是否带上 Cookie 一并说明。
+    """
+    if not _HAS_UTIL:
+        return False, "缺少 musicdl 签名工具（qqutils 导入失败）—— 搜索与取直链都不可用"
+    try:
+        s = requests.Session()
+        s.trust_env = False
+        s.headers.update({k: v for k, v in _S.headers.items()})
+        if cookie:
+            s.headers["Cookie"] = cookie
+        p = _payload("晴天 周杰伦", 3)
+        raw = json.dumps(p, ensure_ascii=False, separators=(",", ":")).encode("utf-8")
+        sign = _U.sign(p)
+        r = s.post(_ENDPOINT, data=raw, params={"sign": sign}, timeout=timeout)
+        j = r.json() if r.content else {}
+    except Exception as e:
+        return False, "请求失败: %r" % e
+    body = ((j.get("req") or {}).get("data") or {}).get("body") or {}
+    lst = ((body.get("song") or {}).get("list")) or []
+    if lst:
+        t0 = lst[0]
+        nm = str(t0.get("name") or t0.get("title") or "")
+        sg = ", ".join(x.get("name", "") for x in (t0.get("singer") or []) if isinstance(x, dict))
+        return True, "搜索可用：%d 条（首条 %s - %s）· %s" % (
+            len(lst), sg, nm, "Cookie 已带上" if cookie else "匿名")
+    return False, "搜索返回 0 条（code=%s）—— Cookie 可能无效，或接口/签名已变更" % j.get("code")
+
+
 def apply_login(cookie=""):
     """注入登录态：qm_keyst cookie 可显著提高 vkey/直链成功率。"""
     try:

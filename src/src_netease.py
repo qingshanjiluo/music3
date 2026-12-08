@@ -353,6 +353,36 @@ def get_lyric(sid, timeout=15):
         return ""
 
 
+def probe(cookie="", timeout=15):
+    """用给定 cookie 打一次「我的账号」接口，返回 (ok, detail)。
+
+    走专用 session，不改动共享的 _S —— 用户在设置页点「测试连接」时，
+    不该影响正在进行的搜索/下载所用的登录态。
+    """
+    try:
+        s = requests.Session()
+        s.trust_env = False
+        s.headers.update({k: v for k, v in _S.headers.items()})
+        if cookie:
+            s.headers["Cookie"] = cookie
+        r = s.get(
+            "https://music.163.com/api/nuser/account/get",
+            headers={"Referer": "https://music.163.com/"},
+            timeout=timeout,
+        )
+        j = r.json() if r.content else {}
+    except Exception as e:
+        return False, "请求失败: %r" % e
+    code = j.get("code")
+    if code == 200 and j.get("account"):
+        prof = j.get("profile") or {}
+        return True, "已登录：%s（uid=%s）" % (prof.get("nickname") or "?", prof.get("userId"))
+    if code == 200:
+        return False, ("未登录 —— MUSIC_U 无效或已过期" if cookie
+                       else "未配置 MUSIC_U —— 匿名只能搜到翻唱，版权原唱拿不到")
+    return False, "接口返回 code=%s（可能被风控或接口变更）" % code
+
+
 def apply_login(cookie=""):
     """注入登录态：MUSIC_U cookie 解锁版权原唱搜索与外链。"""
     try:

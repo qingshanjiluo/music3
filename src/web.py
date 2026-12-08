@@ -972,11 +972,19 @@ body._nosplabel .mtspark-lastval{display:none}
     <div class="setrow" style="flex-direction:column;align-items:stretch">
       <span class="k">QQ 登录 <span class="n">（qm_keyst cookie，提高取链成功率）</span></span>
       <input type="text" id="qqcookie" placeholder="粘贴浏览器 y.qq.com Cookie: qm_keyst=xxx">
+      <div style="display:flex;gap:8px;align-items:center;margin-top:6px">
+        <button class="ghost sm" id="qqtest" onclick="srcTest('qq')" title="用当前输入框的 Cookie 打一次 QQ 搜索接口，验证链路是否通">测试连接</button>
+        <span class="n" id="qqtestmsg"></span>
+      </div>
       <div class="h">从 y.qq.com 页面 F12 → Application → Cookies 复制 qm_keyst。留空=游客模式。</div>
     </div>
     <div class="setrow" style="flex-direction:column;align-items:stretch">
       <span class="k">网易云登录 <span class="n">（MUSIC_U cookie）</span></span>
       <input type="text" id="necookie" placeholder="粘贴 music.163.com 的 Cookie: MUSIC_U=xxx">
+      <div style="display:flex;gap:8px;align-items:center;margin-top:6px">
+        <button class="ghost sm" id="netest" onclick="srcTest('netease')" title="用当前输入框的 Cookie 查一次账号信息，判断 MUSIC_U 是否有效">测试连接</button>
+        <span class="n" id="netestmsg"></span>
+      </div>
       <div class="h">登录后可搜到版权原唱（未登录只能搜到翻唱）。留空=游客模式。</div>
     </div>
     <div class="setrow" style="flex-direction:column;align-items:stretch">
@@ -1544,6 +1552,29 @@ body._nosplabel .mtspark-lastval{display:none}
 <script>
 const $=s=>document.querySelector(s), $$=s=>[...document.querySelectorAll(s)];
 const esc=s=>String(s==null?'':s).replace(/[&<>"]/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c]));
+/* 三源「测试连接」统一入口：source 决定后端打哪个探针。
+   挂到 window 上 —— 按钮是内联 onclick，必须能从全局解析到。 */
+window.srcTest = async function(source){
+  const map={qq:['#qqtest','#qqtestmsg','#qqcookie'],netease:['#netest','#netestmsg','#necookie'],bili:['#btest','#btestmsg','#bcookie']};
+  const [bid,mid,cid]=map[source]||map.bili;
+  const b=$(bid), m=$(mid), ck=($(cid)||{}).value||'';
+  if(!b||!m) return;
+  b.disabled=true; setMsg(m,'测试中…（约 1~20 秒）');
+  try{
+    const r=await fetch('/api/src/test',{method:'POST',headers:{'Content-Type':'application/json'},
+      body:JSON.stringify({source:source, cookie:ck.trim()})});
+    const d=await r.json();
+    const extra = ('source' in d && source==='bili')
+      ? (' · yt-dlp '+(d.ytdlp_ok?('可用 '+d.ytdlp_ver):'不可用')) : '';
+    if(d.ok){
+      setMsg(m,'✓ '+(d.title||d.detail||'连接成功')+'（'+(d.seconds||'?')+'s）'+extra,'ok');
+    }else{
+      setMsg(m,'✗ '+(d.error||d.detail||'失败')+extra,'bad');
+    }
+  }catch(e){ setMsg(m,'请求失败: '+e,'bad'); }
+  b.disabled=false;
+};
+
 /* 登录态失效统一处理：任何 API 返回 401 就跳登录页（避免半死界面） */
 (function(){
   const _f=window.fetch;
@@ -6777,22 +6808,9 @@ async function cfgLoad(){
   $('#destsub').value = CFG.dest_sub || '';
   $('#necookie').value = CFG.netease_cookie || '';
   $('#bcookie').value = CFG.bili_cookie || '';
-$('#btest').onclick = async ()=>{
-  const b=$('#btest'), m=$('#btestmsg');
-  b.disabled=true; setMsg(m,'测试中…（约 5~20 秒）');
-  try{
-    const r=await fetch('/api/bili/test',{method:'POST',headers:{'Content-Type':'application/json'},
-      body:JSON.stringify({cookie:($('#bcookie').value||'').trim()})});
-    const d=await r.json();
-    if(d.ok){
-      setMsg(m,'✓ '+d.title+(d.cookie_set?' · Cookie 已生效':'')+
-        '（'+(d.seconds||'?')+'s）· yt-dlp '+(d.ytdlp_ok?('可用 '+d.ytdlp_ver):'不可用'),'ok');
-    }else{
-      setMsg(m,'✗ '+d.error+' · yt-dlp '+(d.ytdlp_ok?('可用 '+d.ytdlp_ver):'不可用'),'bad');
-    }
-  }catch(e){ setMsg($('#btestmsg'),'请求失败: '+e,'bad'); }
-  b.disabled=false;
-};
+$('#btest').onclick = ()=>srcTest('bili');
+
+
 }
 function setOpen(){ _opener=document.activeElement; document.body.classList.add('ov');
   $('#setmodal').classList.add('on'); cfgLoad(); loadMe();
@@ -9317,12 +9335,29 @@ class Handler(BaseHTTPRequestHandler):
             threading.Thread(target=_retry, daemon=True).start()
             return self._send(200, {"job": nid, "total": len(items)})
 
-        # ---- B 站 Cookie 测试：用 nav 接口直接判 SESSDATA 是否已登录（不依赖任何视频）----
-        if u.path == "/api/bili/test":
+        # ---- 源 Cookie / 可用性测试：bili（nav 接口）· qq（搜索链路）· netease（账号接口）----
+        if u.path == "/api/src/test" or u.path == "/api/bili/test":
             from . import src_bili as _sb2
             import requests as _rq2
 
+            src = str(body.get("source") or ("bili" if u.path == "/api/bili/test" else "bili")).lower()
             ck = str(body.get("cookie") or "").strip()
+            t0 = time.time()
+            if src in ("qq", "netease"):
+                if src == "qq":
+                    from . import src_qq as _q2
+
+                    ok2, detail = _q2.probe(ck)
+                else:
+                    from . import src_netease as _n2
+
+                    ok2, detail = _n2.probe(ck)
+                return self._send(200, {
+                    "ok": bool(ok2), "source": src, "cookie_set": bool(ck),
+                    "seconds": round(time.time() - t0, 1),
+                    "title" if ok2 else "error": detail,
+                    "detail": detail,
+                })
             if not ck:
                 ck = (lambda: (_sb2._cookie_args()[-1].split(":", 1)[1].strip()
                                if _sb2._cookie_args() else ""))()
@@ -9350,20 +9385,20 @@ class Handler(BaseHTTPRequestHandler):
                 is_login = bool(data2.get("isLogin"))
                 if is_login:
                     return self._send(200, {
-                        "ok": True, "cookie_set": True, "seconds": cost,
+                        "ok": True, "source": src, "cookie_set": True, "seconds": cost,
                         "uname": data2.get("uname") or "", "mid": data2.get("mid"),
                         "ytdlp_ok": ytdlp_ok, "ytdlp_ver": ytdlp_ver,
                         "title": "已登录：%s" % (data2.get("uname") or "（未知昵称）"),
                     })
                 return self._send(200, {
-                    "ok": False, "cookie_set": bool(ck), "seconds": cost,
+                    "ok": False, "source": src, "cookie_set": bool(ck), "seconds": cost,
                     "ytdlp_ok": ytdlp_ok, "ytdlp_ver": ytdlp_ver,
                     "error": ("Cookie 未生效/已过期（B站 返回未登录）" if ck
                               else "未配置 Cookie —— 匿名状态下 MV 下载会被 403/567 拒绝"),
                 })
             except Exception as e:
                 return self._send(200, {
-                    "ok": False, "cookie_set": bool(ck), "seconds": round(time.time() - t0, 1),
+                    "ok": False, "source": src, "cookie_set": bool(ck), "seconds": round(time.time() - t0, 1),
                     "ytdlp_ok": ytdlp_ok, "ytdlp_ver": ytdlp_ver,
                     "error": "请求 B站 nav 失败: %r" % e,
                 })
