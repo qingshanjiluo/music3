@@ -3923,10 +3923,13 @@ function _stHead(mode){
 }
 async function stLib(){
   try{
-    const d = await (await fetch('/api/stats?act=library')).json();
+    const scope = window._stScope || '';
+    const q = '/api/stats?act=library' + (scope ? ('&sub=' + encodeURIComponent(scope)) : '');
+    const d = await (await fetch(q)).json();
     const total = d.total||0, bytes = d.bytes||0;
     const gb = bytes/1073741824;
     const avg = total ? (bytes/total/1048576) : 0;
+    const scopeName = scope || '全部';
     $('#stcards').innerHTML = `
       <div class="statcard"><div class="k">曲库文件</div><div class="v">${total}<span class="u">首</span></div></div>
       <div class="statcard"><div class="k">唯一曲目</div><div class="v">${d.unique||0}<span class="u">首</span></div></div>
@@ -3935,6 +3938,15 @@ async function stLib(){
       <div class="statcard"><div class="k">总体积</div><div class="v">${gb.toFixed(2)}<span class="u">GB</span></div></div>
       <div class="statcard"><div class="k">平均大小</div><div class="v">${avg.toFixed(1)}<span class="u">MB</span></div></div>
       <div class="statcard"><div class="k">目录数</div><div class="v">${d.dir_count||0}<span class="u">个</span></div></div>`;
+    /* 范围切换：全部 / 投稿 / _归档_封存 —— 直接复用 API 的 sub 过滤 */
+    const scopes = [['', '全部'], ['投稿', '投稿'], ['_归档_封存', '归档']];
+    $('#sttabs').innerHTML = `<span class="n" style="margin-right:4px">范围</span>` +
+      scopes.map(([v, lab])=>
+        `<span class="chip ${scope===v?'on':''}" onclick="stLibScope('${v}')">${lab}</span>`).join('') +
+      `<span class="n" style="margin-left:10px">播放排行</span>` +
+      `<span class="chip ${stTab==='songs'?'on':''}" onclick="stSetTab('songs')">曲目排行</span>` +
+      `<span class="chip ${stTab==='artists'?'on':''}" onclick="stSetTab('artists')">歌手排行</span>` +
+      `<span class="chip on" onclick="stSetTab('library')">曲库分布</span>`;
     _stHead('library');
     const denom = total || 1;
     const rows = (d.dirs||[]).map((s,i)=>{
@@ -3953,7 +3965,7 @@ async function stLib(){
       `<tr><td colspan="5" class="n" style="padding-top:12px;border-top:1px dashed var(--line)">
          大小分布：${bk || '—'}
        </td></tr>`;
-    setMsg($('#stmsg'), total ? '' : '曲库为空');
+    setMsg($('#stmsg'), total ? ('范围：' + scopeName) : ('范围：' + scopeName + ' · 该范围为空'));
   }catch(e){ setMsg($('#stmsg'),'曲库统计失败: '+e,'bad'); }
 }
 async function stTable(){
@@ -3977,6 +3989,11 @@ async function stTable(){
   }catch(e){}
 }
 function stSetTab(t){ stTab=t; stLoad(); }
+/* 曲库分布的范围切换（全部 / 投稿 / 归档） */
+function stLibScope(sub){
+  window._stScope = sub || '';
+  stLib();
+}
 /* 曲库分布里点目录 → 切到曲库页并打开该子目录 */
 function stGoDir(sub){
   setTab('b');
