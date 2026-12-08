@@ -9264,15 +9264,13 @@ class Handler(BaseHTTPRequestHandler):
                 root2 = cand
             # 统一一条路径：先取计划并量体积（真删后文件就没了），再按需执行删除
             lose_sub = str(body.get("lose_sub") or "").strip()
-            _runner = (_dd2.clean_dups_in_dir if lose_sub else _dd2.clean_dups)
+            if lose_sub:
+                _loss = os.path.abspath(os.path.join(root2, library.norm_sub(lose_sub)))
+                if not library.norm_sub(lose_sub) or not _loss.startswith(os.path.abspath(root2) + os.sep):
+                    return self._send(400, {"error": "lose_sub outside library"})
 
             def _run(do_dry):
                 if lose_sub:
-                    if not lose_sub:
-                        return [], []
-                    keep_abs = os.path.abspath(os.path.join(root2, library.norm_sub(lose_sub)))
-                    if not keep_abs.startswith(os.path.abspath(root2) + os.sep):
-                        return None
                     return _dd2.clean_dups_in_dir(root2, by=by, lose_sub=lose_sub, dry=do_dry)
                 return _dd2.clean_dups(root2, by=by, keep=keep, dry=do_dry)
 
