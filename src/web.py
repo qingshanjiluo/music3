@@ -1329,6 +1329,11 @@ body._nosplabel .mtspark-lastval{display:none}
     <button id="scan">扫描重复</button>
     <label class="chk"><input type="radio" name="by" value="name" checked> 按名</label>
     <label class="chk"><input type="radio" name="by" value="hash"> 按内容</label>
+    <label class="chk"><input type="radio" name="keep" value="longest" checked> 保留最大</label>
+    <label class="chk"><input type="radio" name="keep" value="first"> 保留首个</label>
+    <input type="text" id="dupsub" placeholder="限定子目录（可选，如 _归档_封存）" style="min-width:220px">
+    <button class="ghost sm" id="dupprev" onclick="dupPreview()" title="先预览要删哪些文件，不实际删除">清理重复（预览）</button>
+    <button class="danger sm" id="dupgo" onclick="dupExecute()" style="display:none" title="按预览结果真正删除">确认删除</button>
   </div>
   <div class="msg" id="dmsg" role="status" aria-live="polite"></div>
   <div id="dlist"></div>
@@ -3917,7 +3922,8 @@ async function stLib(){
     $('#stcards').innerHTML = `
       <div class="statcard"><div class="k">曲库文件</div><div class="v">${total}<span class="u">首</span></div></div>
       <div class="statcard"><div class="k">唯一曲目</div><div class="v">${d.unique||0}<span class="u">首</span></div></div>
-      <div class="statcard"><div class="k">重复副本</div><div class="v">${d.dup_extra||0}<span class="u">个</span></div></div>
+      <div class="statcard" style="cursor:pointer" onclick="setTab('d');setTimeout(()=>{const b=document.getElementById('scan');if(b)b.click();},350)"
+           title="跳到「清理」页扫描重复组，可预览后删除多余副本"><div class="k">重复副本</div><div class="v">${d.dup_extra||0}<span class="u">个</span></div></div>
       <div class="statcard"><div class="k">总体积</div><div class="v">${gb.toFixed(2)}<span class="u">GB</span></div></div>
       <div class="statcard"><div class="k">平均大小</div><div class="v">${avg.toFixed(1)}<span class="u">MB</span></div></div>
       <div class="statcard"><div class="k">目录数</div><div class="v">${d.dir_count||0}<span class="u">个</span></div></div>`;
@@ -7220,6 +7226,44 @@ function jobRemove(jid){
 }
 /* ---------- 清理 ---------- */
 $('#dlist').innerHTML=emptyBox('⌕','还没扫描','选一种比对方式 → 点「扫描重复」','会找出重复组与临时残留文件，删除前先预览');
+/* 重复清理：先预览（dry）→ 再确认执行；保留优先级 投稿 > 其他 > _归档_封存(由后端 dedup._keep_rank 决定) */
+let _dupPlan = null;
+async function dupPreview(){
+  const by=document.querySelector('input[name=by]:checked').value;
+  const keep=(document.querySelector('input[name=keep]:checked')||{value:'longest'}).value;
+  setMsg($('#dmsg'),'预览中…');
+  $('#dupgo').disabled=true; $('#dupgo').style.display='none';
+  try{
+    const d=await (await fetch('/api/dup/clean',{method:'POST',headers:{'Content-Type':'application/json'},
+      body:JSON.stringify({by, keep, dry:true, sub:($('#dupsub')||{}).value||''})})).json();
+    if(d.error){ setMsg($('#dmsg'),'错误: '+d.error,'bad'); return; }
+    _dupPlan={by:d.by, keep:d.keep, cnt:d.removed, sub:($('#dupsub')||{}).value||''};
+    setMsg($('#dmsg'), d.removed
+      ? ('预览：将删除 '+d.removed+' 个重复文件（保留每组 1 份，优先 投稿 > 其他 > _归档_封存）')
+      : '没有需要删除的重复文件', d.removed?'ok':'');
+    $('#dlist').innerHTML = (d.sample||[]).length
+      ? (d.sample||[]).map(x=>`<div class="jobcard"><div class="mono" style="color:var(--bad)">DEL ${esc(x.path)}</div>`+
+          `<div class="mono" style="padding-left:12px;color:var(--dim)">保留 ${esc(x.kept)}</div></div>`).join('')
+      : emptyBox('✓','没有可删的重复文件','换比对方式或先「扫描重复」看看','');
+    if(d.removed){
+      const b=$('#dupgo'); b.style.display=''; b.disabled=false;
+      b.textContent='确认删除这 '+d.removed+' 个文件';
+    }
+  }catch(e){ setMsg($('#dmsg'),'预览失败: '+e,'bad'); }
+}
+async function dupExecute(){
+  if(!_dupPlan || !_dupPlan.cnt){ setMsg($('#dmsg'),'请先预览','bad'); return; }
+  if(!confirm('确定删除 '+_dupPlan.cnt+' 个重复文件？\n每组保留 1 份（优先 投稿），删除不可恢复。')) return;
+  setMsg($('#dmsg'),'执行删除…');
+  try{
+    const d=await (await fetch('/api/dup/clean',{method:'POST',headers:{'Content-Type':'application/json'},
+      body:JSON.stringify({by:_dupPlan.by, keep:_dupPlan.keep, dry:false, sub:_dupPlan.sub})})).json();
+    if(d.error){ setMsg($('#dmsg'),'错误: '+d.error,'bad'); return; }
+    setMsg($('#dmsg'),'已删除 '+d.removed+' 个重复文件，正在重新扫描…','ok');
+    _dupPlan=null; $('#dupgo').style.display='none';
+    setTimeout(()=>$('#scan').click(), 600);
+  }catch(e){ setMsg($('#dmsg'),'删除失败: '+e,'bad'); }
+}
 $('#scan').onclick=async()=>{
   const by=document.querySelector('input[name=by]:checked').value;
   setMsg($('#dmsg'),'扫描中…'); $('#dlist').innerHTML='';
@@ -8614,6 +8658,7 @@ class Handler(BaseHTTPRequestHandler):
                     },
                 )
 
+            # ---- 重复清理见 do_POST：/api/dup/clean ----
             if u.path == "/api/search":
                 kw = g("q").strip()
                 if not kw:
@@ -9099,6 +9144,43 @@ class Handler(BaseHTTPRequestHandler):
 
             threading.Thread(target=_retry, daemon=True).start()
             return self._send(200, {"job": nid, "total": len(items)})
+
+        # ---- 重复清理：dry=True 默认只预览；必须先预览再确认，避免误删 ----
+        if u.path == "/api/dup/clean":
+            from . import dedup as _dd2
+
+            by = str(body.get("by") or "name")
+            keep = str(body.get("keep") or "longest")
+            dry = bool(body.get("dry", True))
+            if by not in ("name", "hash"):
+                by = "name"
+            if keep not in ("longest", "first", "shortest"):
+                keep = "longest"
+            root2 = library.DEFAULT_ROOT
+            if body.get("sub"):
+                sub = library.norm_sub(body.get("sub"))
+                cand = os.path.abspath(os.path.join(root2, sub))
+                if not sub or not cand.startswith(os.path.abspath(root2) + os.sep):
+                    return self._send(400, {"error": "sub outside library"})
+                root2 = cand
+            dups, removed = _dd2.clean_dups(root2, by=by, keep=keep, dry=dry)
+            # 真删时把删掉的路径记进任务中心，便于事后追查
+            if not dry and removed:
+                try:
+                    from . import jobs as _jm9
+
+                    jid = _jm9.create("dedup-clean", total=len(removed),
+                                      meta={"by": by, "keep": keep})
+                    for p, k in removed[:200]:
+                        _jm9.log(jid, "[DEL] %s（保留 %s）" % (p, k), ok=1, done=1)
+                    _jm9.finish(jid, "done")
+                except Exception:
+                    pass
+            return self._send(200, {
+                "dry": dry, "by": by, "keep": keep,
+                "groups": len(dups), "removed": len(removed),
+                "sample": [{"path": p, "kept": k} for p, k in removed[:20]],
+            })
 
         # ---- 移除任务（同步删掉落盘记录，否则刷新后卡片会自己回来）----
         if u.path == "/api/job/remove":
