@@ -8237,3 +8237,62 @@ console 0 错误   CSS 440/440
 ### 附：收藏已有能力（本轮未动）
 单条删除 `favDel(key)` → `/api/favs?act=remove&key=`、清空 `act=clear`、导入导出 m3u8/JSON、一键下载，均已存在。
 
+---
+
+## 下载队列「重试失败项」+ 修掉任务卡两个静默死代码 bug
+
+### 新增能力
+原先只有整单「重试」（按同样关键词重跑，会把已成功的也重下一遍）。本轮做精准重试：
+
+| 层 | 改动 |
+|---|---|
+| `jobs.py` | 新增 `set_meta(jid, **kv)`，把附加信息并入 `job.meta` |
+| `queue.py` | 下载分支失败时收集 `failed_items`（title/artists/source/track_id，上限 300），任务收尾写入 `job.meta.failed_items` |
+| `web.py` | 新增 `POST /api/queue/retry {job_id, dest}`：读上一任务的 `failed_items` → 建新任务 → 逐首 `downloader.download` → 实时进度。无失败项时返回 400「该任务没有失败项记录」；`dest` 越界仍拦 400 |
+| 前端 | 任务卡多一个 `重试失败 N` 按钮（`#jr-<jid>`，`fail>0` 时才显示，数字随失败数变），点击后新卡片订阅进度，旧卡按钮收起防重复点 |
+
+### 顺带修掉的两个静默死代码 bug（本轮真正重要收获）
+截图验证时发现卡片写着「运行中 · 失败 0」，但 API 明明 `state=done, fail=1`。逐层查下去是两个老 bug：
+
+**① `$j()` 双重拼接 id**
+```js
+const $j=(id)=>document.getElementById(id+'-'+jid);   // ← 旧
+const jd=$j('jd-'+jid);                               // 实际找 jd-<jid>-<jid>，永远 null
+```
+`if(jd)` 之类的守卫让错误**完全静默**：进度、总数、成功/跳过/失败计数、进度条宽度、耗时、日志滚动——**全部是死代码**，卡片永远停在初始 0。
+改为 `const $j=(id)=>document.getElementById(id);`（调用处本来就传完整 id），一行修好全部。
+
+**② 状态徽标没有 id**
+```html
+<span class="jbadge jstate-running">运行中</span>   <!-- 没有 id，谁也改不了它 -->
+```
+所以任务做完徽标仍显示「运行中」。补 `id="js-${jid}"`，并补 `.jstate-done / .jstate-error / .jstate-canceled` 三个配色；`_jpaint()` 里同时改文字与 class。
+
+**③ 顺带重构**：新增 `_jpaint(s)` 统一「计数 + 进度条 + 徽标」刷新，`progress` / `done` / **建卡时的 `/api/job` 快照** 三处共用。
+建卡补快照是必需的：任务在页面打开前就结束时，SSE 不会再发 `progress`，否则卡片永远是空壳。
+另需删掉 `progress` 里旧的徽标赋值——历史事件重放会把已完成的任务又写回「运行中」。
+
+### 验收
+**API**（用 B站 源制造确定性失败：无 Cookie 必 403/567）
+```
+job=… state=done ok=0 fail=1 done=1/1
+meta.failed_items = [{"title":"【4K Hi-Res】晴天-周杰伦","artists":"如歌如梦",
+                      "source":"bilibili","track_id":"BV1k1Gcz9ETR"}]
+末尾日志：[FAIL] … | ERROR: HTTP Error 567 … Giving up after 10 retries
+POST /api/queue/retry → {"job":"…","total":1} → 逐首跑完 done=1/1
+对无失败项的任务再重试 → 400 {"error":"该任务没有失败项记录"}
+```
+**UI**（`_e2e_r23b.py`，机器断言）
+```
+badge_text=完成  badge_class=jbadge jstate-done
+fail=1  done=1  total=1  pbar=100%
+retry_visible=true  retry_text="重试失败 1"      console 0
+```
+**逗号/dest/清理**：全程只用库内临时目录 `_e2e_retry`，结束后删除；库内 mp3 仍 **5188** 首。
+截图 `docs/shots/queue_retry_failed.png`　CSS 442/442
+
+### 纪律沉淀
+断言"界面上显示成功/失败数字"之前，先确认那个 DOM 节点**真的被更新过**：
+一次 `document.getElementById('x-'+id+'-'+id)` 的空引用 + `if(el)` 守卫，就能让整块 UI 静默失效很久而不报错。
+**排查法**：拿 API 真值与该 DOM 的 textContent 对一次，不一致就顺着 id 拼装查，而不是怀疑后端。
+

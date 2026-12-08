@@ -821,6 +821,8 @@ body._nosplabel .mtspark-lastval{display:none}
 .jtitle{font-size:12.5px;font-weight:600;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;flex:1}
 .jbadge{font-size:10.5px;padding:2px 8px;border-radius:99px;background:rgba(196,56,31,.1);color:var(--acc);border:1px solid rgba(196,56,31,.35)}
 .jbadge.jstate-running{background:rgba(31,107,94,.1);color:#1f6b5e;border-color:rgba(31,107,94,.35)}
+.jbadge.jstate-done{background:rgba(47,79,68,.14);color:#2f4f44;border-color:rgba(47,79,68,.3)}
+.jbadge.jstate-error,.jbadge.jstate-canceled{background:rgba(196,56,31,.1);color:#a8321c;border-color:rgba(196,56,31,.3)}
 .jact{display:flex;gap:6px;flex:0 0 auto}
 .jmeta{font-size:11px;color:var(--dim);margin-top:6px}
 .jmeta .kws{white-space:nowrap;overflow:hidden;text-overflow:ellipsis;max-width:260px;display:inline-block}
@@ -6897,10 +6899,11 @@ function subscribe(jid, total, keywords){
     <div class="jhead">
       <div class="jleft">
         <span class="jtitle">${esc((meta.keywords&&meta.keywords[0])||'批量下载')}${meta.keywords&&meta.keywords.length>1?' · 共'+meta.keywords.length+'首':''}</span>
-        <span class="jbadge jstate-running">运行中</span>
+        <span class="jbadge jstate-running" id="js-${jid}">运行中</span>
       </div>
       <div class="jact">
-        <button class="ghost sm" onclick="jobRetry('${jid}')" title="重新下载失败/全部">重试</button>
+        <button class="ghost sm" onclick="jobRetry('${jid}')" title="按同样关键词整单重跑">重试</button>
+        <button class="ghost sm" id="jr-${jid}" style="display:none" onclick="jobRetryFailed('${jid}')" title="只重新下载这次失败的曲目">重试失败</button>
         <button class="ghost sm" onclick="jobRemove('${jid}')" title="移除此卡片">移除</button>
       </div>
     </div>
@@ -6922,26 +6925,52 @@ function subscribe(jid, total, keywords){
   const es=new EventSource('/api/job/sse?id='+jid);
   jobMap.set(jid,{es});
   let startT=Date.now();
-  const $j=(id)=>document.getElementById(id+'-'+jid);
+  const $j=(id)=>document.getElementById(id);   // 调用处已传完整 id（如 'jd-'+jid），这里不能再拼一次
+  /* 统一的计数/按钮刷新：progress、done、以及建卡时的快照都走这里，
+     否则「任务在页面打开前就结束了」时卡片永远画不出 fail 与「重试失败」 */
+  const _jpaint=(s)=>{
+    if(!s) return;
+    const tot=s.total||1;
+    const jd=$j('jd-'+jid); if(jd && s.done!==undefined) jd.textContent=s.done;
+    const jt=$j('jt-'+jid); if(jt && s.total!==undefined) jt.textContent=s.total;
+    const jo=$j('jo-'+jid); if(jo && s.ok!==undefined) jo.textContent=s.ok;
+    const jk=$j('jk-'+jid); if(jk && s.skip!==undefined) jk.textContent=s.skip;
+    const jf=$j('jf-'+jid); if(jf && s.fail!==undefined) jf.textContent=s.fail;
+    const jr=$j('jr-'+jid); if(jr && s.fail!==undefined){
+      const n = s.fail|0;
+      jr.style.display = n>0 ? '' : 'none';
+      jr.textContent = '重试失败' + (n>0 ? (' '+n) : '');
+    }
+    const jp=$j('jp-'+jid);
+    if(jp) jp.style.width=Math.min(100,((s.done||0)/tot)*100)+'%';
+    const jst=$j('js-'+jid);
+    if(jst && s.state){
+      const label = s.state==='running' ? '运行中'
+                  : s.state==='done' ? '完成'
+                  : s.state==='canceled' ? '已取消'
+                  : s.state==='error' ? '出错'
+                  : (s.state||'');
+      jst.textContent = label;
+      jst.className = 'jbadge jstate-' + (s.state==='running' ? 'running'
+                    : s.state==='done' ? 'done'
+                    : s.state==='canceled' ? 'canceled' : 'error');
+    }
+  };
+  /* 建卡立刻拉一次快照（完成的任务不会再发 progress，只能靠这条） */
+  fetch('/api/job?id='+jid).then(r=>r.json()).then(s=>_jpaint(s)).catch(()=>{});
   es.addEventListener('progress',ev=>{
     const s=JSON.parse(ev.data);
-    const tot=s.total||1;
-    const jd=$j('jd-'+jid); if(jd) jd.textContent=s.done;
-    const jt=$j('jt-'+jid); if(jt) jt.textContent=s.total;
-    const jo=$j('jo-'+jid); if(jo) jo.textContent=s.ok;
-    const jk=$j('jk-'+jid); if(jk) jk.textContent=s.skip;
-    const jf=$j('jf-'+jid); if(jf) jf.textContent=s.fail;
-    const jp=$j('jp-'+jid); if(jp) jp.style.width=Math.min(100,(s.done/tot)*100)+'%';
+    _jpaint(s);
     if(s.lines){
       const lines=s.lines.slice(-40);
       const jl=$j('jl-'+jid); if(jl) jl.innerHTML=lines.map(l=>esc(l)).join('<br>');
     }
-    const js=$j('js-'+jid); if(js) js.textContent=s.state==='running'?'运行中':(s.state||'');
     const jtime=$j('jtime-'+jid); if(jtime) jtime.textContent=Math.max(0,Math.round((Date.now()-startT)/1000))+'s';
     const jlEl=$j('jl-'+jid); if(jlEl) jlEl.scrollTop=jlEl.scrollHeight;
   });
   es.addEventListener('done',ev=>{
     const d=JSON.parse(ev.data);
+    _jpaint(d);                    // done 事件也可能带计数（已结束任务），同步一次
     const js=$j('js-'+jid); if(js) js.textContent=d.state==='done'?'完成':(d.state||'');
     const jp=$j('jp-'+jid); if(jp) jp.style.width='100%';
     $('#bstop').disabled=true;
@@ -6953,6 +6982,22 @@ function subscribe(jid, total, keywords){
     const js=$j('js-'+jid); if(js) js.textContent='连接断开';
     es.close(); jobMap.delete(jid);
   };
+}
+function jobRetryFailed(jid){
+  const dest = ($('#bdest').value || '').trim();
+  (async ()=>{
+    try{
+      const d = await (await fetch('/api/queue/retry', {method:'POST',
+        headers:{'Content-Type':'application/json'},
+        body: JSON.stringify({job_id: jid, dest})})).json();
+      if(d.error){ setMsg($('#msg'), '重试失败项：' + d.error, 'bad'); return; }
+      setMsg($('#msg'), '已重试 ' + d.total + ' 首失败项，进度见新卡片', 'ok');
+      subscribe(d.job, d.total, []);
+      const c = document.getElementById('jc-'+jid);
+      const jr = document.getElementById('jr-'+jid);
+      if(jr){ jr.style.display='none'; jr.textContent='重试失败'; }   // 旧卡的按钮收起，避免重复点
+    }catch(e){ setMsg($('#msg'), '重试失败项异常: ' + e, 'bad'); }
+  })();
 }
 function jobRetry(jid){
   const m=jobMeta.get(jid);
@@ -8758,6 +8803,54 @@ class Handler(BaseHTTPRequestHandler):
 
             threading.Thread(target=work, daemon=True).start()
             return self._send(200, {"job": jid, "total": len(kws)})
+
+        # ---- 只重试上一个队列任务的失败项 ----
+        if u.path == "/api/queue/retry":
+            from . import jobs as _jobs5, queue as _q5
+            from .models import Track as _T5
+
+            src_id = str(body.get("job_id") or "").strip()
+            if not src_id:
+                return self._send(400, {"error": "job_id required"})
+            j = _jobs5.get(src_id) or {}
+            items = ((j.get("meta") or {}).get("failed_items") or [])
+            if not items:
+                return self._send(400, {"error": "该任务没有失败项记录"})
+            dest = library.norm_sub(body.get("dest"))
+            if dest:
+                cand = os.path.abspath(os.path.join(library.DEFAULT_ROOT, dest))
+                if not cand.startswith(os.path.abspath(library.DEFAULT_ROOT) + os.sep):
+                    return self._send(400, {"error": "dest outside library"})
+            nid = _jobs5.create("queue-retry", total=len(items),
+                                meta={"from": src_id, "n": len(items)})
+            _jobs5.log(nid, "重试失败项 %d 首（来源任务 %s）" % (len(items), src_id))
+
+            def _retry():
+                from . import downloader as _dl5
+
+                okc = 0
+                for it in items:
+                    try:
+                        tr = _T5(source=it.get("source") or "qq",
+                                track_id=it.get("track_id") or "",
+                                title=it.get("title") or "",
+                                artists=it.get("artists") or "")
+                        d = (os.path.join(library.DEFAULT_ROOT, dest) if dest
+                             else library.dest_dir(tr.source, library.DEFAULT_ROOT))
+                        o, m, _p = _dl5.download(tr, d)
+                    except Exception as e:
+                        o, m = False, repr(e)
+                    if o:
+                        okc += 1
+                        _jobs5.log(nid, "[OK] %s" % (it.get("title") or ""), ok=1, done=1)
+                    else:
+                        _jobs5.log(nid, "[FAIL] %s | %s" % (it.get("title") or "", str(m)[:120]),
+                                   fail=1, done=1)
+                _jobs5.finish(nid, "done" if okc else "error",
+                              "" if okc else "重试后仍全部失败")
+
+            threading.Thread(target=_retry, daemon=True).start()
+            return self._send(200, {"job": nid, "total": len(items)})
 
         return self._send(404, {"error": "not found"})
 

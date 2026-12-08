@@ -37,6 +37,22 @@ def create(kind, total=0, meta=None):
     return jid
 
 
+def set_meta(jid, **kv):
+    """把附加信息并入 job.meta（如失败条目清单，供「重试失败项」用）。"""
+    with _LOCK:
+        j = _JOBS.get(jid)
+        if not j:
+            return False
+        m = j.get("meta")
+        if not isinstance(m, dict):
+            m = {}
+            j["meta"] = m
+        m.update(kv)
+        j["updated"] = time.time()
+        j["version"] += 1
+        return True
+
+
 def log(jid, text, **counters):
     """追加一行日志，可选累加计数器。"""
     with _LOCK:

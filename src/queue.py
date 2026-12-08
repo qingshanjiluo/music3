@@ -75,6 +75,7 @@ def run(
     sources = sources or (["qq", "netease", "bilibili"] if bili else ["qq", "netease"])
     st = load_state(root)
     stats = {"ok": 0, "skip": 0, "fail": 0, "total": 0}
+    failed_items = []          # 失败条目清单 → 写进 job.meta，供前端「重试失败项」
     lock = threading.Lock()
     tasks = []
 
@@ -234,6 +235,13 @@ def run(
                 say("[SKIP] %s 已存在" % t.title, skip=1, done=1)
             else:
                 say("[FAIL] %s | %s" % (t.title, str(info)[:120]), fail=1, done=1)
+                if len(failed_items) < 300:
+                    failed_items.append({
+                        "title": t.title or "",
+                        "artists": t.artists or "",
+                        "source": t.source or "",
+                        "track_id": t.track_id or "",
+                    })
 
             # 持久化：该关键词标记完成
             if pstate:
@@ -254,6 +262,14 @@ def run(
     st["done"] = list(set(st.get("done", []) + [t[1].track_id for t in tasks]))
     save_state(st, root)
     library.save_index(idx, root)
+    # 失败清单落进 job.meta：前端据此显示「重试失败 N」
+    if job_id and failed_items:
+        try:
+            from . import jobs as _jm2
+
+            _jm2.set_meta(job_id, failed_items=failed_items)
+        except Exception:
+            pass
     return stats
 
 
