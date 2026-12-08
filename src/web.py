@@ -1101,6 +1101,7 @@ body._nosplabel .mtspark-lastval{display:none}
   <div class="bar">
     <label class="chk"><input type="checkbox" id="bili" checked> 含B站</label>
     <label class="chk"><input type="checkbox" id="force"> 忽略查重</label>
+    <label class="chk" title="只显示曲库里还没有的（隐藏「已有」全匹配的行）"><input type="checkbox" id="sonlynew"> 仅看未下载</label>
     <button class="ghost sm" id="top1">只下第一首</button>
     <button class="ghost sm" id="selall">全选</button>
     <button class="ghost sm" id="selnone">全不选</button>
@@ -2712,29 +2713,58 @@ function renderRows(rows, grouped){
   }
   _markLocal(rows);      // 异步打「已有/同名」标记（不阻塞渲染）
 }
-/* 搜索结果标注「本地已有 / 同名」：渲染后异步打标，不阻塞列表出现 */
+/* 搜索结果标注「本地已有 / 同名」，并支持「仅看未下载」过滤 */
 let _markSeq = 0;
+let _onlyNew = false;
+function _visibleRows(){
+  const rows = _sfull || [];
+  return _onlyNew ? rows.filter(t=>t._lb !== 'full') : rows;
+}
+function _searchRerender(){
+  const all = _sfull || [];
+  const rows = _visibleRows();
+  renderRows(rows, searchMode === 'all');
+  if(_onlyNew){
+    const hidden = all.length - rows.length;
+    setMsg($('#msg'), '仅看未下载：显示 ' + rows.length + ' 条' + (hidden ? ('（隐藏 ' + hidden + ' 条已下载）') : ''),
+           hidden ? 'ok' : '');
+  }else{
+    setMsg($('#msg'), '共 ' + rows.length + ' 条 · 0.8 以上可直接下', '');
+  }
+}
 async function _markLocal(rows){
   if(!rows || !rows.length) return;
-  const seq = ++_markSeq;
-  try{
-    const items = rows.map(t=>({title:t.title||'', artists:t.artists||''}));
-    const d = await (await fetch('/api/haslocal', {method:'POST',
-      headers:{'Content-Type':'application/json'}, body: JSON.stringify({items})})).json();
-    if(seq !== _markSeq || !d || !d.hit_full) return;   // 期间又搜了新的，丢弃旧结果
-    rows.forEach((t,i)=>{
-      const full = d.hit_full[i], onlyTitle = d.hit_title && d.hit_title[i] && !full;
-      if(!full && !onlyTitle) return;
-      const host = document.querySelector('#r'+i+' .stitle')
-                || document.querySelector('#scards .scard[data-i="'+i+'"] .scardtitle');
-      if(!host || host.querySelector('.lb')) return;
-      const b = document.createElement('span');
-      b.className = 'lb ' + (full ? 'lbhave' : 'lbhave2');
-      b.textContent = full ? '已有' : '同名';
-      b.title = full ? '曲库里已有这首歌（歌手+歌名都匹配）' : '曲库里有同名歌曲（歌手不同）';
-      host.appendChild(b);
-    });
-  }catch(e){ /* 打标失败不影响搜索 */ }
+  const need = rows.filter(t=>t._lb === undefined);
+  if(need.length){
+    const seq = ++_markSeq;
+    try{
+      const items = need.map(t=>({title:t.title||'', artists:t.artists||''}));
+      const d = await (await fetch('/api/haslocal', {method:'POST',
+        headers:{'Content-Type':'application/json'}, body: JSON.stringify({items})})).json();
+      if(seq !== _markSeq || !d || !d.hit_full) return;
+      need.forEach((t,i)=>{
+        t._lb = d.hit_full[i] ? 'full' : ((d.hit_title && d.hit_title[i]) ? 'title' : '');
+      });
+    }catch(e){ return; }
+  }
+  rows.forEach((t,i)=>{
+    const lb = t._lb;
+    if(lb !== 'full' && lb !== 'title') return;
+    const host = document.querySelector('#r'+i+' .stitle')
+              || document.querySelector('#scards .scard[data-i="'+i+'"] .scardtitle');
+    if(!host || host.querySelector('.lb')) return;
+    const b = document.createElement('span');
+    b.className = 'lb ' + (lb === 'full' ? 'lbhave' : 'lbhave2');
+    b.textContent = lb === 'full' ? '已有' : '同名';
+    b.title = lb === 'full' ? '曲库里已有这首歌（歌手+歌名都匹配）' : '曲库里有同名歌曲（歌手不同）';
+    host.appendChild(b);
+  });
+  /* 刚发现新命中且开着「仅看未下载」→ 需要重新过滤渲染
+     （子集里已全部打标，二次进入不会再触发，故无递归） */
+  if(_onlyNew){
+    const vis = _visibleRows();
+    if(vis.length !== rows.length) _searchRerender();
+  }
 }
 function markPick(c){
   const tr = document.getElementById('r'+c.dataset.i);
@@ -3614,6 +3644,18 @@ async function openDir(sub, keepScroll){
   }catch(e){setMsg($('#bmsg'),'失败: '+e,'bad');}
 }
 $('#reload').onclick=loadChips;$('#fq').onkeydown=e=>{if(e.key==='Enter')doFind();};
+/* 「仅看未下载」开关 */
+(function(){
+  const el = document.getElementById('sonlynew');
+  if(!el) return;
+  el.onchange = ()=>{
+    _onlyNew = !!el.checked;
+    const all = _sfull || [];
+    if(!all.length){ setMsg($('#msg'), '先搜一次，再勾「仅看未下载」', 'bad'); return; }
+    if(all.some(t=>t._lb === undefined)){ _markLocal(all); return; }   // 还没打标 → 打完会自动重渲染
+    _searchRerender();
+  };
+})();
 /* ---------- 曲库筛选/排序 ---------- */
 function _lfSync(){
   const sv = $('#lfsort').value || '';
